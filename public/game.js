@@ -103,7 +103,8 @@ composer.setPixelRatio(pixelRatio);
 composer.addPass(new RenderPass(scene, camera));
 const gtao = new GTAOPass(scene, camera, innerWidth, innerHeight); // Umgebungsschatten in Ecken und Fugen
 composer.addPass(gtao);
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.45, 0.5, 1.0); // Leuchten
+// Leuchten nur für sehr helle Dinge (Mündungsfeuer, Explosion, Lampen) – nicht für den Himmel
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.4, 0.35, 3.5);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 const sky = new Sky();
@@ -196,7 +197,7 @@ TERRAIN_MAT.map = GROUND_TEX;
 GROUND_MAT.bumpMap = TERRAIN_MAT.bumpMap = GROUND_TEX;
 const BOX_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, map: DETAIL, bumpMap: DETAIL, bumpScale: 0.8 });
 const GLOW_MAT = new THREE.MeshBasicMaterial({ vertexColors: true });
-GLOW_MAT.color.setScalar(3); // Lampen leuchten (Bloom)
+GLOW_MAT.color.setScalar(6); // Lampen leuchten (Bloom)
 // Textur-Koordinaten aus der Weltposition: Textur hat überall dieselbe Größe, egal wie groß der Quader ist
 function worldUV(g, s = 0.5) {
   const p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv;
@@ -394,7 +395,7 @@ fpModels.push(...[
 ]);
 // alte Reihenfolge war Sturmgewehr, Schrotflinte, Scharfschütze → umsortieren
 [fpModels[2], fpModels[3]] = [fpModels[3], fpModels[2]];
-const muzzleFlash = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 4, 1.5) }));
+const muzzleFlash = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(10, 7, 2.5) }));
 muzzleFlash.visible = false;
 viewModel.add(muzzleFlash);
 
@@ -573,7 +574,7 @@ const click = () => noiseHit(0.15, 3.5, 3000);
 function tracer(a, b) {
   const line = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([a, b]),
-    new THREE.LineBasicMaterial({ color: new THREE.Color(3, 2.6, 1.2), transparent: true }),
+    new THREE.LineBasicMaterial({ color: new THREE.Color(6, 5, 2.4), transparent: true }),
   );
   scene.add(line);
   tracers.push({ line, life: 0.08 });
@@ -872,7 +873,7 @@ const VEH_MAT = {
 const WHEEL_GEO = new THREE.CylinderGeometry(0.45, 0.45, 0.35, 12).rotateZ(Math.PI / 2);
 const BOOM_GEO = new THREE.SphereGeometry(1, 12, 10);
 const ROCKET_GEO = new THREE.CylinderGeometry(0.1, 0.1, 0.8, 6).rotateX(Math.PI / 2);
-const ROCKET_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 3.5, 1) });
+const ROCKET_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(10, 6, 2) });
 const rockets = [], booms = [];
 function boxMesh(w, h, d, mat, x, y, z, parent) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -936,7 +937,7 @@ function wreck(o) { o.mesh.traverse((c) => { if (c.isMesh) c.material = VEH_MAT.
 function explosion(p) {
   bangLight.position.set(p[0], p[1] + 1, p[2]);
   bangLight.intensity = 120;
-  const m = new THREE.Mesh(BOOM_GEO, new THREE.MeshBasicMaterial({ color: new THREE.Color(8, 3.5, 1), transparent: true }));
+  const m = new THREE.Mesh(BOOM_GEO, new THREE.MeshBasicMaterial({ color: new THREE.Color(12, 5, 1.5), transparent: true }));
   m.position.set(...p);
   scene.add(m);
   booms.push({ m, t: 0 });
