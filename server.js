@@ -252,9 +252,9 @@ function fireRocket(s, d) {
       if (!p.alive || p.team === s.team || p.veh !== null) continue;
       const dist = Math.hypot(p.x - hit[0], p.y + 1 - hit[1], p.z - hit[2]);
       if (dist > ROCKET.radius) continue;
-      damage(p, ROCKET.damage * (1 - dist / ROCKET.radius), null);
-      broadcast({ t: 'hit', id: p.id, by: s.id, hp: Math.max(0, p.hp), armor: Math.round(p.armor), head: false });
-      if (p.hp <= 0) kill(s, p, false, MG);
+      p.hp = 0; // Volltreffer: sofort tot (auch mit Weste oder Schild)
+      broadcast({ t: 'hit', id: p.id, by: s.id, hp: 0, armor: Math.round(p.armor), head: false });
+      kill(s, p, false, MG);
     }
     for (const u of vehicles) {
       if (!u.alive || u.team === s.team) continue;
