@@ -21,20 +21,27 @@
 
   <div id="menu" class="screen dim hidden">
     <h1>ARENA</h1>
-    <p id="menuMap" class="mapname"></p>
-    <input id="name" maxlength="16" placeholder="Dein Name" autocomplete="off">
+    <div class="row"><input id="name" maxlength="16" placeholder="Dein Name" autocomplete="off"><div id="coins" class="coins"></div></div>
+    <p id="roundInfo" class="small"></p>
+    <div class="cols">
+      <div class="panel"><h3>Map-Abstimmung</h3><div id="mapVote" class="opts"></div>
+        <h3>Bot-Schwierigkeit (beide Teams)</h3><div id="diffBtns" class="opts row3"></div></div>
+      <div class="panel"><h3>Loadout · Hauptwaffe</h3><div id="primaryBtns" class="opts"></div>
+        <h3>Plattenträger</h3><div id="carrierBtns" class="opts"></div></div>
+      <div class="panel"><h3>Shop</h3><div id="shop" class="opts"></div></div>
+    </div>
     <label class="check"><input type="checkbox" id="botsOwn" checked> Bots in meinem Team</label>
-    <p>Team wählen</p>
     <div class="teams">
       <button id="joinRed" class="team red">TEAM ROT<span id="cRed">0 Spieler</span></button>
       <button id="joinBlue" class="team blue">TEAM BLAU<span id="cBlue">0 Spieler</span></button>
     </div>
     <table class="help">
       <tr><td>WASD</td><td>laufen</td><td>Shift</td><td>sprinten</td><td>Leertaste</td><td>springen</td></tr>
-      <tr><td>C</td><td>ducken</td><td>Maus / Pfeiltasten</td><td>umsehen</td><td>1 2 3 / Mausrad</td><td>Waffe</td></tr>
+      <tr><td>C</td><td>ducken</td><td>Maus / Pfeiltasten</td><td>umsehen</td><td>1 2 / Mausrad</td><td>Waffe</td></tr>
       <tr><td>Linksklick / J</td><td>schießen</td><td>Rechtsklick / K</td><td>zielen / Zielfernrohr</td><td>R</td><td>nachladen</td></tr>
       <tr><td>G</td><td>Blendgranate</td><td>Q</td><td>Echo (Röntgen)</td><td>F</td><td>Taschenlampe</td></tr>
       <tr><td>B</td><td>Bots im Team an/aus</td><td>Tab</td><td>Punkte</td><td>ESC</td><td>Maus frei</td></tr>
+      <tr><td>H</td><td>Medkit</td><td colspan="4">Runde: 5 Minuten · Siegerteam +100 Münzen, sonst +30, +10 pro Kill</td></tr>
     </table>
   </div>
 
@@ -62,12 +69,17 @@
       <p id="deathBy"></p>
       <p id="deathStats"></p>
       <div id="deathCount">3</div>
-      <p class="small">Waffe fürs nächste Leben (1 / 2 / 3):</p>
+      <p class="small">Waffe fürs nächste Leben (1 / 2):</p>
       <div id="deathWeapons"></div>
     </div>
   </div>
 
-  <div id="win" class="screen dim hidden"><h1 id="winText"></h1><p id="winNext">Neue Runde startet gleich …</p></div>
+  <div id="result" class="screen dim hidden">
+    <h1 id="resultText"></h1>
+    <p id="resultScore" class="bigscore"></p>
+    <p id="resultCoins" class="coins"></p>
+    <p class="small">Zurück zum Hauptmenü in wenigen Sekunden …</p>
+  </div>
   <div id="board" class="hidden">
     <table>
       <thead><tr><th>Name</th><th>Team</th><th>Kills</th><th>Tode</th></tr></thead>

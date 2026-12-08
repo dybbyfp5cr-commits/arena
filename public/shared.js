@@ -5,7 +5,23 @@ export const WIN_SCORE = 30;
 export const RESPAWN_MS = 3000;
 export const BOTS_PER_TEAM = 2;
 export const FLASH = { count: 2, max: 3, fuse: 1500, speed: 16, radius: 25 };
-export const ECHO = { cooldown: 30000, duration: 4000, radius: 35 };
+export const ECHO = { cooldown: 28000, duration: 2000, radius: 40 };
+export const ROUND_MS = 5 * 60 * 1000;
+export const COINS = { start: 200, win: 100, lose: 30, kill: 10 };
+export const CARRIERS = [
+  { name: 'Kein Plattenträger', price: 0, armor: 0, speed: 1 },
+  { name: 'Leichter Plattenträger', price: 200, armor: 50, speed: 1 },
+  { name: 'Schwerer Plattenträger', price: 450, armor: 100, speed: 0.88 },
+];
+export const SHOP = {
+  medkit: { name: 'Medkit (H: +50 Leben)', price: 60, max: 3 },
+  flashUp: { name: '+1 Blendgranate pro Leben', price: 150, max: 2 },
+};
+export const DIFFICULTY = [
+  { name: 'Leicht', react: [700, 1100], err: 1.8, sight: 35, rate: 2.2 },
+  { name: 'Normal', react: [350, 800], err: 1, sight: 45, rate: 1.6 },
+  { name: 'Schwer', react: [180, 420], err: 0.55, sight: 60, rate: 1.25 },
+];
 export const LOOT_RESPAWN = 20000;
 export const LOOT_TYPES = {
   health: { name: 'Medikit +50', color: 0xe04040 },
@@ -14,11 +30,15 @@ export const LOOT_TYPES = {
   flash: { name: 'Blendgranate +1', color: 0xeeeeee },
 };
 
+// Index 0 = Pistole (Standard, immer dabei). Die anderen kauft man im Shop.
 export const WEAPONS = [
-  { name: 'Sturmgewehr', interval: 110, mag: 30, reload: 2000, body: 22, head: 55, spread: 0.014, pellets: 1, auto: true, range: 120, ads: 1.35, kick: 0.008 },
-  { name: 'Schrotflinte', interval: 750, mag: 6, reload: 2400, body: 16, head: 24, spread: 0.07, pellets: 8, auto: false, range: 35, ads: 1.15, kick: 0.035 },
-  { name: 'Scharfschütze', interval: 1300, mag: 5, reload: 2800, body: 85, head: 150, spread: 0.05, scopedSpread: 0.0015, pellets: 1, auto: false, range: 200, ads: 3.5, scope: true, kick: 0.045 },
+  { name: 'Pistole', price: 0, interval: 220, mag: 12, reload: 1500, body: 20, head: 50, spread: 0.016, pellets: 1, auto: false, range: 60, ads: 1.25, kick: 0.02 },
+  { name: 'Maschinenpistole', price: 250, interval: 75, mag: 32, reload: 1900, body: 15, head: 38, spread: 0.022, pellets: 1, auto: true, range: 60, ads: 1.3, kick: 0.006 },
+  { name: 'Schrotflinte', price: 300, interval: 750, mag: 6, reload: 2400, body: 16, head: 24, spread: 0.07, pellets: 8, auto: false, range: 35, ads: 1.15, kick: 0.035 },
+  { name: 'Sturmgewehr', price: 400, interval: 110, mag: 30, reload: 2000, body: 22, head: 55, spread: 0.014, pellets: 1, auto: true, range: 120, ads: 1.35, kick: 0.008 },
+  { name: 'Scharfschütze', price: 600, interval: 1300, mag: 5, reload: 2800, body: 85, head: 150, spread: 0.05, scopedSpread: 0.0015, pellets: 1, auto: false, range: 200, ads: 3.5, scope: true, kick: 0.045 },
 ];
+export const BOT_WEAPON = 3;
 
 // ---------- Bausteine ----------
 function rng(seed) {
@@ -82,6 +102,24 @@ function stairs(x, z, dx, dz, n, c, w = 2) {
   return out;
 }
 
+// Kleiner Tunnel (begehbar, 2,6 m breit)
+function tunnel(x, z, alongX, len = 8, c = 0x6a6a64) {
+  const w = 3, h = 2.4, t = 0.4;
+  return alongX
+    ? [box(x, z - w / 2, len, t, h, c), box(x, z + w / 2, len, t, h, c), box(x, z, len, w + t, 0.4, c, h)]
+    : [box(x - w / 2, z, t, len, h, c), box(x + w / 2, z, t, len, h, c), box(x, z, w + t, len, 0.4, c, h)];
+}
+// Mini-Basecamp hinter dem Spawn (nur rote Seite, wird gespiegelt)
+function basecamp(S) {
+  const z = -(S + 1.5);
+  const tent = (x, door) => house(x, z, 4, 3.4, [door], { h: 2.2, c: 0x6b7a4a, roof: 0x55633a, win: false });
+  return [
+    ...tent(-20, 'e'), ...tent(20, 'w'),
+    box(-20, z + 3, 5, 0.8, 1, 0xb8a27a), box(20, z + 3, 5, 0.8, 1, 0xb8a27a),
+    box(-24, z + 1, 1, 1, 1, 0x7a5c3a), box(24, z + 1, 1, 1, 1, 0x7a5c3a),
+  ];
+}
+
 const spawnsAt = (z, xs = [-12, -6, 0, 6, 12]) => ({
   red: xs.map((x) => ({ x, z: -z })),
   blue: xs.map((x) => ({ x, z })),
@@ -102,7 +140,7 @@ function baseplate() {
     name: 'Baseplate', size: 80,
     theme: { sky: 0xbfd9f2, fog: [70, 170], ground: 0xb9bec4, grid: 0.18, sun: 1.7, hemi: 1.3 },
     view: [0, 14, 46, 0, -0.35],
-    boxes: [...border(80, 6, 0x9aa0a6), ...mirror(half), box(0, 0, 4, 4, 0.8, C[5]), box(0, 0, 2, 2, 0.8, C[1], 0.8)],
+    boxes: [...border(80, 6, 0x9aa0a6), ...mirror([...half, ...basecamp(36), ...tunnel(-20, -12, false)]), box(0, 0, 4, 4, 0.8, C[5]), box(0, 0, 2, 2, 0.8, C[1], 0.8)],
     deco: [],
     spawns: spawnsAt(36),
     loot: mirrorLoot([[-14, -10, 'health', 2.4], [0, -13, 'ammo'], [-20, -20, 'armor'], [10, -4, 'flash'], [-30, -30, 'ammo']]),
@@ -112,9 +150,22 @@ function baseplate() {
 function jungle() {
   const r = rng(7);
   const lootPts = [[0, 0, 'armor', 1.2], [-22, -18, 'health'], [18, -24, 'ammo'], [-34, -6, 'flash'], [8, -34, 'ammo']];
-  const free = (x, z) => !(Math.abs(z + 40) < 7 && Math.abs(x) < 16) && !(Math.abs(x) < 9 && z > -9)
-    && lootPts.every(([lx, lz]) => Math.hypot(lx - x, lz - z) > 2.5);
-  const half = [], hdeco = [];
+  const reserved = [[-24, -14, 7], [20, -22, 7], [-6, -28, 6], [-32, -28, 6]];
+  const free = (x, z) => !(Math.abs(z + 40) < 8 && Math.abs(x) < 27) && !(Math.abs(x) < 9 && z > -9)
+    && lootPts.every(([lx, lz]) => Math.hypot(lx - x, lz - z) > 2.5)
+    && reserved.every(([rx, rz, rr]) => Math.hypot(rx - x, rz - z) > rr);
+  const stone = 0x8f8f80;
+  const half = [
+    // Ruinen
+    ...house(-24, -14, 8, 6, ['n', 'e'], { h: 2.4, c: stone, roofOn: false }),
+    ...house(20, -22, 7, 7, ['w', 's'], { h: 2, c: 0x86857a, roofOn: false }),
+    box(-9, -25, 0.8, 0.8, 3.5, stone), box(-3, -25, 0.8, 0.8, 3.5, stone),
+    box(-9, -31, 0.8, 0.8, 3.5, stone), box(-3, -31, 0.8, 0.8, 2.2, stone),
+    box(-6, -25, 7, 0.8, 0.6, stone, 3.5), box(-7, -29, 2, 1.2, 0.7, 0x7d7d70),
+    ...tunnel(-32, -28, true, 8, 0x5f5e55),
+    ...basecamp(40),
+  ];
+  const hdeco = [];
   const greens = [0x2f6b2a, 0x3d7d33, 0x285c25, 0x46863a];
   for (let i = 0; i < 28; i++) {
     const x = (r() - 0.5) * 84, z = -3 - r() * 39;
@@ -163,6 +214,7 @@ function harbor() {
     ...house(-26, -32, 14, 9, ['n', 'e'], { h: 4, c: 0x9aa3a8, roof: 0x55606a }),
     box(-6, -6, 1.2, 1.2, 1.2, 0x8a6a40), box(-4.6, -6, 1.2, 1.2, 1.2, 0x8a6a40), box(-5.3, -6, 1.2, 1.2, 1.2, 0x8a6a40, 1.2),
     box(30, -34, 2, 2, 1, 0x8a6a40), box(-12, -36, 4, 0.8, 1.1, 0x6d6d68), box(12, -36, 4, 0.8, 1.1, 0x6d6d68),
+    ...basecamp(40), ...tunnel(0, -31, true),
   ];
   return {
     name: 'Hafen', size: 90,
@@ -191,6 +243,7 @@ function city() {
     ...car(4, -13, true, 0x2a2a2a), ...car(-28, -38, true, 0xd1a33a));
   for (const [x, z] of [[-14, -30], [14, -30], [-24, -14], [24, -14]]) half.push(box(x, z, 0.25, 0.25, 5, 0x333333));
   half.push(box(-6, -38, 4, 0.8, 1.1, 0x777777), box(6, -38, 4, 0.8, 1.1, 0x777777));
+  half.push(...basecamp(46), ...tunnel(-16, -40, true));
   return {
     name: 'Stadt', size: 100,
     theme: { sky: 0xc8d5e2, fog: [55, 190], ground: 0x4b4d52, sun: 1.6, hemi: 1.2 },
