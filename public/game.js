@@ -721,7 +721,7 @@ function updateStatus(now) {
     const nv = nearVehicle();
     if (nv) extra = `<br><b>E</b> einsteigen: ${VEHICLES[nv.v.type].name}`;
   }
-  $('status').innerHTML = `<b>Q</b> Echo: ${echoTxt} &nbsp; <b>F</b> Lampe: ${me.light ? 'an' : 'aus'}<br>`
+  $('status').innerHTML = `<b>Q</b> Echo: ${echoTxt} &nbsp; <b>E</b> Lampe: ${me.light ? 'an' : 'aus'}<br>`
     + `<b>B</b> Bots im Team: ${me.team && teamBots[me.team] ? 'an' : 'aus'}${me.crouch ? ' &nbsp; <b>C</b> geduckt' : ''}${extra}`;
   $('goal').textContent = fmtTime(roundEndAt - now);
 }
