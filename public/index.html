@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Arena</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+  </script>
+</head>
+<body>
+  <div id="loading" class="screen">
+    <h1>ARENA</h1>
+    <div class="barwrap"><div id="bar"></div></div>
+    <p id="loadText">Starte …</p>
+  </div>
+
+  <div id="menu" class="screen dim hidden">
+    <h1>ARENA</h1>
+    <input id="name" maxlength="16" placeholder="Dein Name" autocomplete="off">
+    <p>Team wählen</p>
+    <div class="teams">
+      <button id="joinRed" class="team red">TEAM ROT<span id="cRed">0 Spieler</span></button>
+      <button id="joinBlue" class="team blue">TEAM BLAU<span id="cBlue">0 Spieler</span></button>
+    </div>
+    <p class="help">WASD laufen · Shift sprinten · Leertaste springen · Maus zielen · Linksklick schießen · R nachladen · Tab Punkte · ESC Maus frei</p>
+  </div>
+
+  <div id="hud" class="hidden">
+    <div id="crosshair"></div>
+    <div id="score"><span class="r" id="sRed">0</span><small id="goal"></small><span class="b" id="sBlue">0</span></div>
+    <div id="feed"></div>
+    <div id="hpwrap"><div id="hp"></div><span id="hpText">100</span></div>
+    <div id="ammo"></div>
+    <div id="dmg"></div>
+  </div>
+
+  <div id="clickToPlay" class="screen dim hidden"><h2>Klicken zum Spielen</h2></div>
+  <div id="death" class="screen dim hidden"><h2 id="deathText"></h2><p>Respawn in 3 Sekunden …</p></div>
+  <div id="win" class="screen dim hidden"><h1 id="winText"></h1><p>Neue Runde startet gleich …</p></div>
+  <div id="board" class="hidden">
+    <table>
+      <thead><tr><th>Name</th><th>Team</th><th>Kills</th><th>Tode</th></tr></thead>
+      <tbody id="boardBody"></tbody>
+    </table>
+  </div>
+
+  <script type="module" src="game.js"></script>
+</body>
+</html>
