@@ -5,23 +5,34 @@ export const WIN_SCORE = 30;
 export const RESPAWN_MS = 3000;
 export const BOTS_PER_TEAM = 2;
 export const FLASH = { count: 2, max: 3, fuse: 1500, speed: 16, radius: 25 };
-export const ECHO = { cooldown: 28000, duration: 2000, radius: 40 };
-export const ROUND_MS = 5 * 60 * 1000;
+export const ECHO = { cooldown: 28000, duration: 5000, radius: 40 };
+export const ROUND_MIN = [3, 5, 10, 15]; // einstellbare Rundenlänge in Minuten
 export const COINS = { start: 200, win: 100, lose: 30, kill: 10 };
+// absorb = Anteil des Schadens, den die Platten abfangen
 export const CARRIERS = [
-  { name: 'Kein Plattenträger', price: 0, armor: 0, speed: 1 },
-  { name: 'Leichter Plattenträger', price: 200, armor: 50, speed: 1 },
-  { name: 'Schwerer Plattenträger', price: 450, armor: 100, speed: 0.88 },
+  { name: 'Kein Plattenträger', price: 0, armor: 0, absorb: 0.5, speed: 1 },
+  { name: 'Leichter Plattenträger', price: 200, armor: 50, absorb: 0.5, speed: 1 },
+  { name: 'Mittlerer Plattenträger', price: 400, armor: 100, absorb: 0.55, speed: 0.96 },
+  { name: 'Schwerer Plattenträger', price: 650, armor: 150, absorb: 0.65, speed: 0.9 },
 ];
+// Schutzschild: -70 % Schaden von vorne, nur Pistole, Sehschlitz, langsamer (aber schneller als Ducken)
+export const SHIELD = { name: 'Schutzschild', price: 1000, front: 0.3, speed: 3.8 };
 export const SHOP = {
   medkit: { name: 'Medkit (H: +50 Leben)', price: 60, max: 3 },
   flashUp: { name: '+1 Blendgranate pro Leben', price: 150, max: 2 },
 };
+// turn = Drehgeschwindigkeit (rad/s), settle = wie schnell sich das Zielen beruhigt
 export const DIFFICULTY = [
-  { name: 'Leicht', react: [700, 1100], err: 1.8, sight: 35, rate: 2.2 },
-  { name: 'Normal', react: [350, 800], err: 1, sight: 45, rate: 1.6 },
-  { name: 'Schwer', react: [180, 420], err: 0.55, sight: 60, rate: 1.25 },
+  { name: 'Leicht', react: [650, 1000], err: 1.6, sight: 35, rate: 1.8, turn: 2.2, settle: 1.1 },
+  { name: 'Normal', react: [350, 700], err: 1, sight: 45, rate: 1.4, turn: 3.5, settle: 1.9 },
+  { name: 'Schwer', react: [200, 400], err: 0.6, sight: 60, rate: 1.15, turn: 5.5, settle: 3 },
 ];
+export const VEHICLES = {
+  jeep: { name: 'Jeep', hp: 350, speed: 17, accel: 9, turn: 1.6, w: 2.2, l: 4.2, h: 1.7, eye: 1.7, mul: 0.5, respawn: 25000 },
+  tank: { name: 'Panzer', hp: 1500, speed: 8, accel: 4, turn: 0.9, w: 3.4, l: 6.4, h: 2.4, eye: 3, mul: 0.08, respawn: 40000 },
+};
+export const ROCKET = { cooldown: 3000, speed: 70, radius: 6, damage: 140, vdamage: 450, range: 160 };
+export const MG = 5; // Waffen-Index des Panzer-MGs
 export const LOOT_RESPAWN = 20000;
 export const LOOT_TYPES = {
   health: { name: 'Medikit +50', color: 0xe04040 },
@@ -32,13 +43,13 @@ export const LOOT_TYPES = {
 
 // Index 0 = Pistole (Standard, immer dabei). Die anderen kauft man im Shop.
 export const WEAPONS = [
-  { name: 'Pistole', price: 0, interval: 220, mag: 12, reload: 1500, body: 20, head: 50, spread: 0.016, pellets: 1, auto: false, range: 60, ads: 1.25, kick: 0.02 },
-  { name: 'Maschinenpistole', price: 250, interval: 75, mag: 32, reload: 1900, body: 15, head: 38, spread: 0.022, pellets: 1, auto: true, range: 60, ads: 1.3, kick: 0.006 },
-  { name: 'Schrotflinte', price: 300, interval: 750, mag: 6, reload: 2400, body: 16, head: 24, spread: 0.07, pellets: 8, auto: false, range: 35, ads: 1.15, kick: 0.035 },
-  { name: 'Sturmgewehr', price: 400, interval: 110, mag: 30, reload: 2000, body: 22, head: 55, spread: 0.014, pellets: 1, auto: true, range: 120, ads: 1.35, kick: 0.008 },
-  { name: 'Scharfschütze', price: 600, interval: 1300, mag: 5, reload: 2800, body: 85, head: 150, spread: 0.05, scopedSpread: 0.0015, pellets: 1, auto: false, range: 200, ads: 3.5, scope: true, kick: 0.045 },
+  { name: 'Pistole', price: 0, interval: 220, mag: 17, reload: 1500, body: 20, head: 50, spread: 0.016, pellets: 1, auto: false, range: 60, ads: 1.25, kick: 0.02 },
+  { name: 'Maschinenpistole', price: 250, interval: 75, mag: 45, reload: 1900, body: 15, head: 38, spread: 0.022, pellets: 1, auto: true, range: 60, ads: 1.3, kick: 0.006 },
+  { name: 'Schrotflinte', price: 300, interval: 750, mag: 8, reload: 2400, body: 16, head: 24, spread: 0.07, pellets: 8, auto: false, range: 35, ads: 1.15, kick: 0.035 },
+  { name: 'Sturmgewehr', price: 400, interval: 110, mag: 45, reload: 2000, body: 22, head: 55, spread: 0.014, pellets: 1, auto: true, range: 120, ads: 1.35, kick: 0.008 },
+  { name: 'Scharfschütze', price: 600, interval: 1300, mag: 8, reload: 2800, body: 85, head: 150, spread: 0.05, scopedSpread: 0.0015, pellets: 1, auto: false, range: 200, ads: 3.5, scope: true, kick: 0.045 },
+  { name: 'Panzer-MG', price: 0, vehicle: true, interval: 90, mag: 100, reload: 5000, body: 16, head: 30, spread: 0.02, pellets: 1, auto: true, range: 120, ads: 1, kick: 0 },
 ];
-export const BOT_WEAPON = 3;
 
 // ---------- Bausteine ----------
 function rng(seed) {
@@ -293,7 +304,47 @@ function basement() {
   };
 }
 
-export const MAPS = [baseplate(), jungle(), harbor(), city(), basement()];
+// Berglandschaft: Höhenfeld mit drei flachen Wegen, punktsymmetrisch (fair)
+const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+const PATHS = [(z) => 6 * Math.sin(z / 15), (z) => 42 + 8 * Math.sin(z / 20), (z) => -42 - 8 * Math.sin(z / 20)];
+function mountainHeight(x, z) {
+  const f = (x, z) => 9 + 7 * Math.sin(x * 0.07 + 0.5) * Math.cos(z * 0.06) + 5 * Math.sin(x * 0.13 + 1) * Math.sin(z * 0.11 + 2);
+  const m = Math.max(0, (f(x, z) + f(-x, -z)) / 2);
+  const path = 1.5 + 1.5 * Math.sin(z / 18) * Math.sin(x / 25);
+  const d = Math.min(...PATHS.map((p) => Math.abs(x - p(z))));
+  const k = smooth(3.5, 11, d) * (1 - smooth(50, 58, Math.abs(z))); // Wege und Spawnzonen flach
+  const edge = Math.max(Math.abs(x), Math.abs(z));
+  return path + (m - path) * k + Math.max(0, edge - 72) * 2;
+}
+function mountains() {
+  const H = mountainHeight, r = rng(11);
+  const onT = (b) => ({ ...b, y: (b.y || 0) + H(b.x, b.z) - 0.15 });
+  const half = [];
+  // Felsen am Wegrand
+  for (let i = 0; i < 26; i++) {
+    const z = -8 - r() * 44, p = PATHS[Math.floor(r() * 3)], side = r() < 0.5 ? -1 : 1;
+    const x = p(z) + side * (4.5 + r() * 3), s = 1 + r() * 1.8;
+    half.push(onT(box(x, z, s, s * (0.8 + r() * 0.5), s * (0.6 + r() * 0.8), r() < 0.5 ? 0x7d7a74 : 0x8f8a80)));
+  }
+  // Deckung auf den Wegen und Hütten am Spawn
+  for (const [x, z] of [[PATHS[0](-30), -30], [PATHS[1](-25), -25], [PATHS[2](-40), -40]]) half.push(onT(box(x + 1.5, z, 3, 0.8, 1.2, 0x8b7d5c)));
+  half.push(...house(-40, -66, 7, 5, ['s'], { c: 0x9b7f5a, roof: 0x5a4632 }).map(onT), ...house(40, -66, 7, 5, ['s'], { c: 0x9b7f5a, roof: 0x5a4632 }).map(onT));
+  half.push(...tunnel(PATHS[0](-46), -46, false, 8, 0x6f6c66).map(onT));
+  const lootPts = [[PATHS[0](-20), -20, 'health'], [PATHS[1](-38), -38, 'ammo'], [PATHS[2](-15), -15, 'armor'], [0, -52, 'flash'], [PATHS[1](-8), -8, 'health']];
+  const veh = [{ type: 'jeep', team: 'red', x: -20, z: -63, yaw: Math.PI }, { type: 'tank', team: 'red', x: 20, z: -63, yaw: Math.PI }];
+  return {
+    name: 'Berge', size: 160, height: H,
+    theme: { sky: 0xa9c8e8, fog: [90, 280], ground: 0x6f8a52, grid: 0, sun: 1.6, hemi: 1.2 },
+    view: [0, 30, 75, 0, -0.3],
+    boxes: [...border(160, 60, 0x777777, true), ...mirror(half)],
+    deco: [],
+    spawns: spawnsAt(58),
+    loot: mirrorLoot(lootPts).map(([x, z, t]) => [x, z, t, H(x, z)]),
+    vehicles: [...veh, ...veh.map((v) => ({ ...v, team: 'blue', x: -v.x, z: -v.z, yaw: 0 }))],
+  };
+}
+
+export const MAPS = [baseplate(), jungle(), harbor(), city(), basement(), mountains()];
 let BOXES = MAPS[0].boxes;
 export let MAP = MAPS[0];
 export function setMap(i) { MAP = MAPS[i]; BOXES = MAP.boxes; }
@@ -336,8 +387,22 @@ export function wallDist(o, d, range = 120) {
     const t = rayBox(o, d, b);
     if (t < m) m = t;
   }
-  if (d[1] < 0) m = Math.min(m, -o[1] / d[1]);
+  if (MAP.height) {
+    for (let t = 0.5; t < m; t += 1) {
+      if (o[1] + d[1] * t < MAP.height(o[0] + d[0] * t, o[2] + d[2] * t)) { m = Math.max(0, t - 0.5); break; }
+    }
+  } else if (d[1] < 0) m = Math.min(m, -o[1] / d[1]);
   return m;
+}
+export const terrain = (x, z) => (MAP.height ? MAP.height(x, z) : 0);
+
+// Strahl gegen gedrehtes Fahrzeug (in Fahrzeug-Koordinaten umrechnen)
+export function rayVehicle(o, d, v) {
+  const T = VEHICLES[v.type], c = Math.cos(v.yaw), s = Math.sin(v.yaw);
+  const rx = o[0] - v.x, rz = o[2] - v.z;
+  const lo = [rx * c - rz * s, o[1] - v.y, rx * s + rz * c];
+  const ld = [d[0] * c - d[2] * s, d[1], d[0] * s + d[2] * c];
+  return rayBox(lo, ld, { x: 0, z: 0, w: T.w, d: T.l, h: T.h, y: 0 });
 }
 
 export function clearLine(a, b) {
@@ -371,7 +436,7 @@ export function blocked(x, z, y, r = PLAYER.radius, h = PLAYER.height) {
 }
 
 export function groundAt(x, z, y) {
-  let g = 0;
+  let g = terrain(x, z);
   const r = PLAYER.radius * 0.5;
   for (const b of BOXES) {
     const top = (b.y || 0) + b.h;
@@ -381,10 +446,12 @@ export function groundAt(x, z, y) {
 }
 
 // Bewegung mit automatischem Hochsteigen von Stufen (bis 0.5 m)
-export function tryMove(p, axis, delta, h = PLAYER.height) {
+export function tryMove(p, axis, delta, h = PLAYER.height, r = PLAYER.radius) {
   const nx = axis === 'x' ? p.x + delta : p.x, nz = axis === 'z' ? p.z + delta : p.z;
-  if (!blocked(nx, nz, p.y, PLAYER.radius, h)) { p.x = nx; p.z = nz; return true; }
-  if (!blocked(nx, nz, p.y + 0.5, PLAYER.radius, h)) {
+  // Berghang zu steil (über ~50°)? Dann geht es nicht weiter
+  if (MAP.height && MAP.height(nx, nz) > p.y + Math.abs(delta) * 1.2 + 0.03 && MAP.height(nx, nz) > MAP.height(p.x, p.z)) return false;
+  if (!blocked(nx, nz, p.y, r, h)) { p.x = nx; p.z = nz; return true; }
+  if (!blocked(nx, nz, p.y + 0.5, r, h)) {
     const g = groundAt(nx, nz, p.y + 0.5);
     if (g <= p.y + 0.5) { p.x = nx; p.z = nz; p.y = g; return true; }
   }
@@ -404,7 +471,8 @@ export function simulateNade(o, v) {
     const prev = [...p];
     vel[1] -= 20 * dt;
     for (let k = 0; k < 3; k++) p[k] += vel[k] * dt;
-    if (p[1] < 0.1) { p[1] = 0.1; vel[1] *= -0.35; vel[0] *= 0.7; vel[2] *= 0.7; }
+    const g = terrain(p[0], p[2]);
+    if (p[1] < g + 0.1) { p[1] = g + 0.1; vel[1] *= -0.35; vel[0] *= 0.7; vel[2] *= 0.7; }
     for (const b of BOXES) {
       if (!inBox(p, b, pad)) continue;
       const hx = inBox([p[0], prev[1], prev[2]], b, pad);

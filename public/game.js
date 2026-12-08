@@ -1,6 +1,6 @@
 import {
   MAPS, setMap, PLAYER, WEAPONS, FLASH, ECHO, LOOT_TYPES, RESPAWN_MS,
-  COINS, CARRIERS, SHOP, DIFFICULTY,
+  COINS, CARRIERS, SHOP, DIFFICULTY, ROUND_MIN, SHIELD, VEHICLES, ROCKET, MG, terrain,
   wallDist, rayPlayer, blocked, groundAt, tryMove, simulateNade, flashStrength,
 } from './shared.js';
 
@@ -8,7 +8,7 @@ import {
 const PROFILE_KEY = 'arenaProfile';
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(PROFILE_KEY) || '{}'); } catch { /* neu */ }
-const prof = Object.assign({ coins: COINS.start, weapons: [0], carriers: [0], medkits: 0, flashUp: 0, primary: -1, carrier: 0 }, saved);
+const prof = Object.assign({ coins: COINS.start, weapons: [0], carriers: [0], medkits: 0, flashUp: 0, primary: -1, carrier: 0, shield: false, useShield: false }, saved);
 const saveProf = () => localStorage.setItem(PROFILE_KEY, JSON.stringify(prof));
 const fmtTime = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
@@ -52,7 +52,11 @@ let flashLevel = 0, flashStart = 0, flashDur = 1;
 let echoReadyAt = 0, echoUntil = 0;
 let adsT = 0, bobPhase = 0, stepTimer = 0, swayX = 0, swayY = 0, kickZ = 0, statusTimer = 0;
 let myVote = -1, roundEndAt = 0;
-let lobbyState = { map: 0, running: false, left: 0, at: 0, votes: MAPS.map(() => 0), diff: 1 };
+let lobbyState = { map: 0, running: false, left: 0, at: 0, votes: MAPS.map(() => 0), diff: 1, len: 1 };
+// Fahrzeuge: id -> { v, mesh, turret, barrel, tx, ty, tz, tyaw, ttyaw, ttp }
+const vehs = new Map();
+let myVeh = null, rocketQueued = false;
+const drive = { speed: 0, yaw: 0, lastRocket: 0, mg: 100, mgReady: 0 };
 
 // ---------- Renderer & Licht ----------
 const MAX_RATIO = Math.min(devicePixelRatio, 1.5);
@@ -90,14 +94,30 @@ const lampPool = Array.from({ length: 8 }, () => {
   scene.add(l);
   return l;
 });
-const torch = new THREE.SpotLight(0xfff2d6, 0, 45, 0.42, 0.5, 1.2);
+const torch = new THREE.SpotLight(0xfff2d6, 0, 85, 0.62, 0.45, 1.0);
 torch.position.set(0.15, -0.1, 0);
 torch.target.position.set(0, -0.15, -6);
 camera.add(torch, torch.target);
 
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ roughness: 0.95 }));
-ground.rotation.x = -Math.PI / 2;
+const FLAT_GEO = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+const GROUND_MAT = new THREE.MeshStandardMaterial({ roughness: 0.95 });
+const TERRAIN_MAT = new THREE.MeshStandardMaterial({ roughness: 0.95, vertexColors: true, flatShading: true });
+const ground = new THREE.Mesh(FLAT_GEO, GROUND_MAT);
 ground.receiveShadow = true;
+// Höhenfeld als Gelände (Berge): Farbe nach Höhe – Weg, Gras, Fels, Schnee
+function terrainGeo(M) {
+  const seg = 120, g = new THREE.PlaneGeometry(M.size, M.size, seg, seg).rotateX(-Math.PI / 2);
+  const pos = g.attributes.position, col = new Float32Array(pos.count * 3), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const h = M.height(pos.getX(i), pos.getZ(i));
+    pos.setY(i, h);
+    c.setHex(h < 3.2 ? 0x9a8a62 : h < 10 ? 0x5f7d3e : h < 17 ? 0x7c776e : 0xe9eef2);
+    c.toArray(col, i * 3);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  return g;
+}
 scene.add(ground);
 const grid = new THREE.GridHelper(100, 50, 0x000000, 0x000000);
 grid.material.transparent = true;
@@ -147,8 +167,18 @@ function buildWorld(i) {
   const h = M.size / 2 + 6;
   Object.assign(sun.shadow.camera, { left: -h, right: h, top: h, bottom: -h });
   sun.shadow.camera.updateProjectionMatrix();
-  ground.scale.set(M.size, M.size, 1);
-  ground.material.color.setHex(T.ground);
+  if (ground.geometry !== FLAT_GEO) ground.geometry.dispose();
+  if (M.height) {
+    ground.geometry = terrainGeo(M);
+    ground.material = TERRAIN_MAT;
+    ground.scale.set(1, 1, 1);
+  } else {
+    ground.geometry = FLAT_GEO;
+    ground.material = GROUND_MAT;
+    ground.scale.set(M.size, 1, M.size);
+  }
+  GROUND_MAT.color.setHex(T.ground);
+  buildVehicles([]);
   grid.visible = !!T.grid;
   grid.scale.setScalar(M.size / 100);
   grid.material.opacity = T.grid || 0;
@@ -166,7 +196,7 @@ function buildWorld(i) {
   for (const team of ['red', 'blue']) {
     const z = M.spawns[team][0].z;
     const zone = new THREE.Mesh(new THREE.PlaneGeometry(32, 6).rotateX(-Math.PI / 2), ZONE_MAT[team]);
-    zone.position.set(0, 0.02, z);
+    zone.position.set(0, terrain(0, z) + 0.05, z);
     world.add(zone);
   }
   lampPool.forEach((l, k) => {
@@ -257,17 +287,19 @@ const AV_GEO = {
   visor: new THREE.BoxGeometry(0.32, 0.1, 0.05),
   gun: new THREE.BoxGeometry(0.12, 0.12, 1).translate(0, 0, -0.5),
   shadow: new THREE.CircleGeometry(0.45, 16).rotateX(-Math.PI / 2),
-  cone: new THREE.ConeGeometry(1.4, 9, 16, 1, true).rotateX(Math.PI / 2).translate(0, 0, -4.5),
+  cone: new THREE.ConeGeometry(3.4, 15, 16, 1, true).rotateX(Math.PI / 2).translate(0, 0, -7.5),
+  shield: new THREE.BoxGeometry(0.85, 1.45, 0.08),
 };
 const AV_MAT = {
   red: new THREE.MeshStandardMaterial({ color: TEAM_COLOR.red }),
   blue: new THREE.MeshStandardMaterial({ color: TEAM_COLOR.blue }),
   dark: new THREE.MeshStandardMaterial({ color: 0x2b2d33 }),
   skin: new THREE.MeshStandardMaterial({ color: 0xf0c8a0 }),
+  shield: new THREE.MeshStandardMaterial({ color: 0x3a3f46, metalness: 0.7, roughness: 0.35 }),
   shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false }),
   cone: new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, opacity: 0.06, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
 };
-const GUN_LEN = [0.35, 0.5, 0.5, 0.6, 0.85];
+const GUN_LEN = [0.35, 0.5, 0.5, 0.6, 0.85, 0.6];
 // Echo: Umrisse liegen auf Ebene 1 und werden nur im Echo-Durchgang gezeichnet (durch Wände sichtbar)
 const OUTLINE = {
   enemy: new THREE.MeshBasicMaterial({ color: 0xff2020, side: THREE.BackSide, depthTest: false, depthWrite: false, fog: false }),
@@ -316,7 +348,8 @@ function makeAvatar(p) {
   part(AV_GEO.head, AV_MAT.skin, 0, 1.65, 0);
   part(AV_GEO.visor, AV_MAT.dark, 0, 1.7, -0.21);
   const gun = part(AV_GEO.gun, AV_MAT.dark, 0.3, 1.3, -0.05);
-  gun.scale.z = GUN_LEN[p.w || 0];
+  gun.scale.z = GUN_LEN[p.w || 0] ?? 0.6;
+  if (p.sh) part(AV_GEO.shield, AV_MAT.shield, 0, 1.05, -0.5);
   const cone = new THREE.Mesh(AV_GEO.cone, AV_MAT.cone);
   cone.position.set(0.3, 1.3, -0.6);
   cone.visible = false;
@@ -533,7 +566,7 @@ function updateHud() {
   $('hp').style.width = pct + '%';
   $('hp').style.background = pct > 50 ? '#4cd964' : pct > 25 ? '#ffcc00' : '#ff3b30';
   $('hpText').textContent = `♥ ${Math.max(0, me.hp)}`;
-  $('armor').style.width = clamp(me.armor, 0, 100) + '%';
+  $('armor').style.width = clamp(me.armor / Math.max(100, CARRIERS[me.kit?.carrier ?? 0].armor) * 100, 0, 100) + '%';
   $('armorText').textContent = `🛡 ${Math.round(me.armor)}`;
   me.slots.forEach((i, n) => {
     const W = WEAPONS[i];
@@ -554,8 +587,22 @@ function updateHud() {
 function updateStatus(now) {
   const left = Math.ceil((echoReadyAt - now) / 1000);
   const echoTxt = now < echoUntil ? '<span class="ready">aktiv</span>' : left > 0 ? `${left} s` : '<span class="ready">bereit</span>';
+  const vo = myVeh !== null ? vehs.get(myVeh) : null;
+  let extra = '';
+  if (vo) {
+    const T = VEHICLES[vo.v.type];
+    extra = `<br><b>${T.name}</b> ♥ ${vo.v.hp} · <b>E</b> aussteigen`;
+    if (vo.v.type === 'tank') {
+      const rl = Math.ceil((drive.lastRocket + ROCKET.cooldown - now) / 1000);
+      const mg = now < drive.mgReady ? `lädt ${Math.ceil((drive.mgReady - now) / 1000)} s` : `${drive.mg}/${WEAPONS[MG].mag}`;
+      extra += `<br><b>Leertaste</b> Rakete: ${rl > 0 ? rl + ' s' : '<span class="ready">bereit</span>'} · <b>Klick</b> MG: ${mg}`;
+    }
+  } else {
+    const nv = nearVehicle();
+    if (nv) extra = `<br><b>E</b> einsteigen: ${VEHICLES[nv.v.type].name}`;
+  }
   $('status').innerHTML = `<b>Q</b> Echo: ${echoTxt} &nbsp; <b>F</b> Lampe: ${me.light ? 'an' : 'aus'}<br>`
-    + `<b>B</b> Bots im Team: ${me.team && teamBots[me.team] ? 'an' : 'aus'}${me.crouch ? ' &nbsp; <b>C</b> geduckt' : ''}`;
+    + `<b>B</b> Bots im Team: ${me.team && teamBots[me.team] ? 'an' : 'aus'}${me.crouch ? ' &nbsp; <b>C</b> geduckt' : ''}${extra}`;
   $('goal').textContent = fmtTime(roundEndAt - now);
 }
 
@@ -568,6 +615,8 @@ function updateOverlays() {
   show('hint', joined && alive && !locked);
   show('death', joined && !alive);
   document.body.classList.toggle('dead', joined && !alive);
+  document.body.classList.toggle('shielded', joined && alive && !!me.kit?.shield && myVeh === null);
+  document.body.classList.toggle('driving', joined && alive && myVeh !== null);
   fpModels.forEach((g, i) => { g.visible = i === me.w; });
 }
 
@@ -641,6 +690,9 @@ function renderMenu() {
   renderRoundInfo();
   fill('mapVote', MAPS.map((M, i) => [M.name, `${L.votes[i] || 0}`, i === myVote, () => { myVote = i; send({ t: 'vote', map: i }); }]));
   fill('diffBtns', DIFFICULTY.map((D, i) => [D.name, '', i === L.diff, () => send({ t: 'diff', d: i })]));
+  fill('lenBtns', ROUND_MIN.map((n, i) => [`${n} Min`, '', i === L.len, () => send({ t: 'len', l: i })]));
+  fill('shieldBtns', [['Kein Schild', '', !(prof.shield && prof.useShield), () => { prof.useShield = false; saveProf(); }],
+    [SHIELD.name, prof.shield ? 'nur Pistole' : 'im Shop', prof.shield && prof.useShield, () => { prof.useShield = true; saveProf(); }, !prof.shield]]);
   const setPrimary = (i) => () => { prof.primary = i; saveProf(); };
   fill('primaryBtns', [['Nur Pistole', '', prof.primary < 0, setPrimary(-1)],
     ...prof.weapons.filter((i) => i > 0).sort().map((i) => [WEAPONS[i].name, '+ Pistole', prof.primary === i, setPrimary(i)])]);
@@ -657,6 +709,8 @@ function renderMenu() {
     const own = prof.carriers.includes(i);
     items.push([C.name, own ? '✓' : `🪙 ${C.price}`, false, () => buy(C.price, () => { prof.carriers.push(i); prof.carrier = i; }), own || prof.coins < C.price]);
   });
+  items.push([`${SHIELD.name} (−70 % von vorne)`, prof.shield ? '✓' : `🪙 ${SHIELD.price}`, false,
+    () => buy(SHIELD.price, () => { prof.shield = true; prof.useShield = true; }), prof.shield || prof.coins < SHIELD.price]);
   for (const key of ['medkit', 'flashUp']) {
     const S = SHOP[key], have = key === 'medkit' ? prof.medkits : prof.flashUp, full = have >= S.max;
     items.push([`${S.name} (${have}/${S.max})`, full ? '✓' : `🪙 ${S.price}`, false,
@@ -669,6 +723,8 @@ function renderMenu() {
 function backToMenu() {
   for (const id of [...others.keys()]) removeOther(id);
   buildLoot([]);
+  buildVehicles([]);
+  myVeh = null;
   joined = alive = false;
   myId = null;
   mouseDown = rightDown = false;
@@ -683,6 +739,190 @@ function backToMenu() {
   myVote = -1;
   renderMenu();
   show('menu');
+}
+
+// ---------- Fahrzeuge ----------
+const VEH_MAT = {
+  red: new THREE.MeshStandardMaterial({ color: 0x7a5440, roughness: 0.8 }),
+  blue: new THREE.MeshStandardMaterial({ color: 0x45587a, roughness: 0.8 }),
+  dark: new THREE.MeshStandardMaterial({ color: 0x23262a, roughness: 0.9 }),
+  glass: new THREE.MeshStandardMaterial({ color: 0x9fb8c8, metalness: 0.4, roughness: 0.2 }),
+  wreck: new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 1 }),
+};
+const WHEEL_GEO = new THREE.CylinderGeometry(0.45, 0.45, 0.35, 12).rotateZ(Math.PI / 2);
+const BOOM_GEO = new THREE.SphereGeometry(1, 12, 10);
+const ROCKET_GEO = new THREE.CylinderGeometry(0.1, 0.1, 0.8, 6).rotateX(Math.PI / 2);
+const ROCKET_MAT = new THREE.MeshBasicMaterial({ color: 0xffc060 });
+const rockets = [], booms = [];
+function boxMesh(w, h, d, mat, x, y, z, parent) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  parent.add(m);
+  return m;
+}
+function makeVehicle(v) {
+  const root = new THREE.Group(), body = new THREE.Group();
+  root.add(body);
+  const M = VEH_MAT[v.team];
+  const turret = new THREE.Group(), barrel = new THREE.Group();
+  if (v.type === 'jeep') {
+    boxMesh(2.2, 0.7, 4.2, M, 0, 0.75, 0, body);
+    boxMesh(2.0, 0.6, 0.08, VEH_MAT.glass, 0, 1.4, -0.5, body);
+    boxMesh(0.1, 0.9, 0.1, VEH_MAT.dark, -1, 1.55, 1, body);
+    boxMesh(0.1, 0.9, 0.1, VEH_MAT.dark, 1, 1.55, 1, body);
+    boxMesh(2.1, 0.1, 0.1, VEH_MAT.dark, 0, 2, 1, body);
+    for (const [x, z] of [[-1.1, -1.35], [1.1, -1.35], [-1.1, 1.35], [1.1, 1.35]]) {
+      const w = new THREE.Mesh(WHEEL_GEO, VEH_MAT.dark);
+      w.position.set(x, 0.45, z);
+      body.add(w);
+    }
+  } else {
+    boxMesh(3.2, 1.0, 6.2, M, 0, 0.95, 0, body);
+    boxMesh(0.7, 0.9, 6.5, VEH_MAT.dark, -1.6, 0.45, 0, body);
+    boxMesh(0.7, 0.9, 6.5, VEH_MAT.dark, 1.6, 0.45, 0, body);
+    turret.position.set(0, 1.45, 0.3);
+    body.add(turret);
+    boxMesh(2.2, 0.8, 2.6, M, 0, 0.4, 0, turret);
+    boxMesh(0.12, 0.12, 0.9, VEH_MAT.dark, 0.75, 0.95, -0.6, turret);
+    barrel.position.set(0, 0.45, -1.2);
+    turret.add(barrel);
+    boxMesh(0.25, 0.25, 3.4, VEH_MAT.dark, 0, 0, -1.7, barrel);
+  }
+  root.userData = { body, turret, barrel };
+  return root;
+}
+function addVehicle(v) {
+  const mesh = makeVehicle(v);
+  mesh.position.set(v.x, v.y, v.z);
+  mesh.rotation.y = v.yaw;
+  scene.add(mesh);
+  const o = { v, mesh, tx: v.x, ty: v.y, tz: v.z, tyaw: v.yaw, ttyaw: v.yaw, ttp: 0 };
+  vehs.set(v.id, o);
+  if (!v.alive) wreck(o);
+}
+function removeVehicle(id) {
+  const o = vehs.get(id);
+  if (!o) return;
+  scene.remove(o.mesh);
+  o.mesh.traverse((c) => { if (c.isMesh && c.geometry !== WHEEL_GEO) c.geometry.dispose(); });
+  vehs.delete(id);
+}
+function buildVehicles(list) {
+  for (const id of [...vehs.keys()]) removeVehicle(id);
+  for (const v of list) addVehicle(v);
+}
+function wreck(o) { o.mesh.traverse((c) => { if (c.isMesh) c.material = VEH_MAT.wreck; }); }
+function explosion(p) {
+  bangLight.position.set(p[0], p[1] + 1, p[2]);
+  bangLight.intensity = 120;
+  const m = new THREE.Mesh(BOOM_GEO, new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true }));
+  m.position.set(...p);
+  scene.add(m);
+  booms.push({ m, t: 0 });
+  const dist = Math.hypot(p[0] - me.x, p[2] - me.z);
+  noiseHit(1.4 * Math.max(0.08, 1 - dist / 120), 0.35, 1200);
+}
+// Gelände-Neigung unter dem Fahrzeug
+function tiltFor(x, z, yaw, len) {
+  const fx = -Math.sin(yaw) * len / 2, fz = -Math.cos(yaw) * len / 2;
+  return Math.atan2(terrain(x + fx, z + fz) - terrain(x - fx, z - fz), len);
+}
+function nearVehicle() {
+  let best = null, bd = 5;
+  for (const o of vehs.values()) {
+    if (!o.v.alive || o.v.driver !== null || o.v.team !== me.team) continue;
+    const d = Math.hypot(o.mesh.position.x - me.x, o.mesh.position.z - me.z);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+// Selbst fahren: W/S Gas, A/D lenken, Pfeiltasten/Maus = Turm und Kamera
+function updateDriving(dt) {
+  const o = vehs.get(myVeh);
+  if (!o) return;
+  const T = VEHICLES[o.v.type];
+  const look = 2.2 * dt;
+  if (keys.ArrowLeft) me.yaw += look;
+  if (keys.ArrowRight) me.yaw -= look;
+  if (keys.ArrowUp) me.pitch = clamp(me.pitch + look * 0.6, -0.5, 0.7);
+  if (keys.ArrowDown) me.pitch = clamp(me.pitch - look * 0.6, -0.5, 0.7);
+  const thr = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), steer = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+  if (thr) drive.speed += thr * T.accel * dt;
+  else drive.speed *= Math.exp(-1.5 * dt);
+  drive.speed = clamp(drive.speed, -T.speed * 0.4, T.speed);
+  const turnK = o.v.type === 'tank' ? 1 : Math.min(1, Math.abs(drive.speed) / 4);
+  const turn = steer * T.turn * dt * turnK * (drive.speed < -0.1 ? -1 : 1);
+  drive.yaw += turn;
+  if (o.v.type === 'jeep') me.yaw += turn; // im Jeep dreht die Kamera mit
+  const p = { x: o.mesh.position.x, y: o.mesh.position.y, z: o.mesh.position.z };
+  const d = drive.speed * dt, r = T.w / 2;
+  const okx = tryMove(p, 'x', -Math.sin(drive.yaw) * d, T.h, r);
+  const okz = tryMove(p, 'z', -Math.cos(drive.yaw) * d, T.h, r);
+  if (!okx || !okz) drive.speed *= 0.5;
+  const g = groundAt(p.x, p.z, p.y + 0.6);
+  p.y = g < p.y ? Math.max(g, p.y - 12 * dt) : g;
+  o.mesh.position.set(p.x, p.y, p.z);
+  o.mesh.rotation.y = drive.yaw;
+  Object.assign(me, { x: p.x, y: p.y, z: p.z });
+}
+function updateVehicles(dt, now) {
+  const k = 1 - Math.exp(-12 * dt);
+  for (const o of vehs.values()) {
+    const m = o.mesh, ud = m.userData, T = VEHICLES[o.v.type];
+    if (o.v.id !== myVeh) {
+      m.position.x += (o.tx - m.position.x) * k;
+      m.position.y += (o.ty - m.position.y) * k;
+      m.position.z += (o.tz - m.position.z) * k;
+      m.rotation.y += angleDiff(o.tyaw, m.rotation.y) * k;
+    }
+    if (o.v.type === 'tank') {
+      const mine = o.v.id === myVeh;
+      ud.turret.rotation.y = angleDiff(mine ? me.yaw : o.ttyaw, m.rotation.y);
+      ud.barrel.rotation.x = clamp(mine ? me.pitch : o.ttp, -0.15, 0.5);
+    }
+    ud.body.rotation.x = tiltFor(m.position.x, m.position.z, m.rotation.y, T.l);
+  }
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i], t = (now - r.t0) / r.dur;
+    if (t >= 1) { scene.remove(r.mesh); rockets.splice(i, 1); continue; }
+    r.mesh.position.lerpVectors(r.a, r.b, t);
+  }
+  for (let i = booms.length - 1; i >= 0; i--) {
+    const b = booms[i];
+    b.t += dt;
+    b.m.scale.setScalar(1 + b.t * ROCKET.radius * 2);
+    b.m.material.opacity = Math.max(0, 1 - b.t / 0.5);
+    if (b.t >= 0.5) { scene.remove(b.m); b.m.material.dispose(); booms.splice(i, 1); }
+  }
+}
+// Zielpunkt = was in der Bildmitte liegt (3rd-Person-Kamera)
+function vehFire(kind, now) {
+  const o = vehs.get(myVeh);
+  if (!o) return;
+  const T = VEHICLES[o.v.type];
+  const eye = new THREE.Vector3(me.x, me.y + T.eye, me.z);
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  const co = [camera.position.x, camera.position.y, camera.position.z];
+  const target = camera.position.clone().addScaledVector(f, wallDist(co, [f.x, f.y, f.z], 200));
+  const dir = target.sub(eye).normalize();
+  if (kind === 'rocket') {
+    drive.lastRocket = now;
+    send({ t: 'rocket', d: [dir.x, dir.y, dir.z] });
+    noiseHit(0.9, 0.45, 2500);
+    return;
+  }
+  const W = WEAPONS[MG];
+  dir.x += (Math.random() - 0.5) * 2 * W.spread;
+  dir.y += (Math.random() - 0.5) * 2 * W.spread;
+  dir.z += (Math.random() - 0.5) * 2 * W.spread;
+  dir.normalize();
+  send({ t: 'shoot', w: MG, d: [[dir.x, dir.y, dir.z]] });
+  const t = wallDist([eye.x, eye.y, eye.z], [dir.x, dir.y, dir.z], W.range);
+  tracer(eye.clone().addScaledVector(dir, 1.2), eye.clone().addScaledVector(dir, t));
+  bang(0.22, 3);
+  me.lastShot = now;
+  if (--drive.mg <= 0) { drive.mg = W.mag; drive.mgReady = now + W.reload; }
 }
 
 // ---------- Netzwerk ----------
@@ -706,7 +946,7 @@ function onMessage(ev) {
     case 'lobby':
       $('cRed').textContent = `${m.red} Spieler · ${m.botsRed} Bots`;
       $('cBlue').textContent = `${m.blue} Spieler · ${m.botsBlue} Bots`;
-      lobbyState = { map: m.map, running: m.running, left: m.left, at: performance.now(), votes: m.votes, diff: m.diff };
+      lobbyState = { map: m.map, running: m.running, left: m.left, at: performance.now(), votes: m.votes, diff: m.diff, len: m.len };
       if (!joined) { buildWorld(m.map); renderMenu(); }
       break;
     case 'welcome':
@@ -716,6 +956,8 @@ function onMessage(ev) {
       me.kills = me.deaths = 0;
       buildWorld(m.map);
       buildLoot(m.loot);
+      buildVehicles(m.vehicles || []);
+      myVeh = null;
       Object.assign(score, m.score);
       Object.assign(teamBots, m.bots);
       for (const p of m.players) {
@@ -740,6 +982,68 @@ function onMessage(ev) {
         Object.assign(o, { tx: x, ty: y, tz: z, tyaw: yaw, crouch: !!(flags & 1), light: !!(flags & 2) });
         if (o.p.w !== w) { o.p.w = w; o.mesh.userData.gun.scale.z = GUN_LEN[w] ?? 0.6; }
       }
+      for (const [id, x, y, z, yaw, ty, tp] of m.v || []) {
+        const o = vehs.get(id);
+        if (o && id !== myVeh) Object.assign(o, { tx: x, ty: y, tz: z, tyaw: yaw, ttyaw: ty, ttp: tp });
+      }
+      break;
+    case 'enter': {
+      const o = vehs.get(m.v);
+      if (o) o.v.driver = m.id;
+      if (m.id === myId && o) {
+        myVeh = m.v;
+        Object.assign(drive, { speed: 0, yaw: o.mesh.rotation.y, mg: WEAPONS[MG].mag, mgReady: 0 });
+        me.yaw = o.mesh.rotation.y;
+        me.pitch = 0;
+        mouseDown = rightDown = false;
+        toast(`${VEHICLES[o.v.type].name} – E zum Aussteigen`);
+      } else if (others.get(m.id)) others.get(m.id).p.veh = m.v;
+      updateOverlays();
+      break;
+    }
+    case 'exit': {
+      const o = vehs.get(m.v);
+      if (o) o.v.driver = null;
+      if (m.id === myId) {
+        myVeh = null;
+        Object.assign(me, { x: m.x, y: m.y, z: m.z, vy: 0 });
+      } else if (others.get(m.id)) {
+        const ot = others.get(m.id);
+        ot.p.veh = null;
+        ot.mesh.position.set(m.x, m.y, m.z);
+        Object.assign(ot, { tx: m.x, ty: m.y, tz: m.z });
+      }
+      updateOverlays();
+      break;
+    }
+    case 'vhit': {
+      const o = vehs.get(m.v);
+      if (o) o.v.hp = m.hp;
+      if (m.by === myId) hitmarker(false);
+      if (m.v === myVeh) flashDamage();
+      break;
+    }
+    case 'vdead': {
+      const o = vehs.get(m.v);
+      if (o) { o.v.alive = false; wreck(o); explosion([o.mesh.position.x, o.mesh.position.y + 1, o.mesh.position.z]); }
+      break;
+    }
+    case 'vspawn':
+      removeVehicle(m.vehicle.id);
+      addVehicle(m.vehicle);
+      break;
+    case 'rocket': {
+      const a = new THREE.Vector3(...m.o), b = new THREE.Vector3(...m.p);
+      const mesh = new THREE.Mesh(ROCKET_GEO, ROCKET_MAT);
+      mesh.position.copy(a);
+      mesh.lookAt(b);
+      scene.add(mesh);
+      rockets.push({ mesh, a, b, t0: performance.now(), dur: Math.max(30, (a.distanceTo(b) / ROCKET.speed) * 1000) });
+      if (m.id !== myId) noiseHit(0.5 * Math.max(0.05, 1 - Math.hypot(m.o[0] - me.x, m.o[2] - me.z) / 90), 0.45, 2500);
+      break;
+    }
+    case 'boom':
+      explosion(m.p);
       break;
     case 'shot': {
       const a = new THREE.Vector3(...m.o);
@@ -840,8 +1144,9 @@ function join(team) {
   me.light = !!MAPS[mapIndex]?.theme.dark;
   localStorage.setItem('arenaName', me.name);
   $('name').blur();
-  me.kit = { primary: prof.primary, carrier: prof.carrier, medkits: prof.medkits, flashUp: prof.flashUp };
-  me.slots = prof.primary > 0 ? [prof.primary, 0] : [0];
+  const shield = prof.shield && prof.useShield;
+  me.kit = { primary: shield ? -1 : prof.primary, carrier: prof.carrier, medkits: prof.medkits, flashUp: prof.flashUp, shield };
+  me.slots = me.kit.primary > 0 ? [me.kit.primary, 0] : [0];
   me.w = me.slots[0];
   buildWeaponUi();
   send({ t: 'join', name: me.name, team, bots: $('botsOwn').checked, ...me.kit });
@@ -948,6 +1253,18 @@ addEventListener('keydown', (e) => {
   if (!joined) return;
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   if (e.repeat) return;
+  if (e.code === 'KeyE' && alive) {
+    if (myVeh !== null) send({ t: 'exit' });
+    else { const v = nearVehicle(); if (v) send({ t: 'enter', v: v.v.id }); }
+    return;
+  }
+  if (myVeh !== null) { // im Fahrzeug: Leertaste = Rakete, Linksklick/J = MG
+    if (e.code === 'Space') rocketQueued = true;
+    if (e.code === 'KeyJ') fireQueued = true;
+    if (e.code === 'KeyQ') echo();
+    if (e.code === 'KeyB') send({ t: 'bots', on: !teamBots[me.team] });
+    return;
+  }
   if (e.code === 'KeyR') reload();
   if (e.code === 'KeyH' && alive && me.medkits > 0 && me.hp < PLAYER.hp) send({ t: 'heal' });
   if (e.code === 'KeyG') throwFlash();
@@ -974,16 +1291,16 @@ addEventListener('mouseup', (e) => {
 });
 addEventListener('contextmenu', (e) => e.preventDefault());
 addEventListener('wheel', (e) => {
-  if (!joined || !alive) return;
+  if (!joined || !alive || myVeh !== null) return;
   const n = me.slots.length, k = me.slots.indexOf(me.w);
   selectWeapon(me.slots[(k + (e.deltaY > 0 ? 1 : n - 1)) % n]);
 });
 const zoomNow = () => 1 + (WEAPONS[me.w].ads - 1) * adsT;
 addEventListener('mousemove', (e) => {
   if (!locked || !alive) return;
-  const s = 0.0022 / zoomNow();
+  const s = 0.0022 / (myVeh !== null ? (rightDown ? 2 : 1) : zoomNow());
   me.yaw -= e.movementX * s;
-  me.pitch = clamp(me.pitch - e.movementY * s, -1.5, 1.5);
+  me.pitch = myVeh !== null ? clamp(me.pitch - e.movementY * s, -0.5, 0.7) : clamp(me.pitch - e.movementY * s, -1.5, 1.5);
   swayX = clamp(swayX - e.movementX * 0.00006, -0.02, 0.02);
   swayY = clamp(swayY + e.movementY * 0.00006, -0.02, 0.02);
 });
@@ -1006,6 +1323,7 @@ buildWeaponUi();
 // ---------- Bewegung ----------
 function updateMe(dt) {
   if (!alive) return { moving: false, sprint: false };
+  if (myVeh !== null) { updateDriving(dt); return { moving: false, sprint: false, walking: false }; }
   const zoom = zoomNow();
   const look = 2.2 * dt / zoom;
   if (keys.ArrowLeft) me.yaw += look;
@@ -1025,9 +1343,9 @@ function updateMe(dt) {
   const mz = -Math.cos(me.yaw) * f - Math.sin(me.yaw) * s;
   const len = Math.hypot(mx, mz);
   const firing = mouseDown || keys.KeyJ;
-  const sprint = keys.ShiftLeft && f > 0 && !me.crouch && adsT < 0.3 && !firing && me.reloading < 0;
+  const sprint = keys.ShiftLeft && f > 0 && !me.crouch && adsT < 0.3 && !firing && me.reloading < 0 && !me.kit?.shield;
   if (len > 0) {
-    const speed = me.crouch ? PLAYER.crouchSpeed : sprint ? PLAYER.sprint : adsT > 0.5 ? PLAYER.speed * 0.6 : PLAYER.speed;
+    const speed = me.crouch ? PLAYER.crouchSpeed : me.kit?.shield ? SHIELD.speed : sprint ? PLAYER.sprint : adsT > 0.5 ? PLAYER.speed * 0.6 : PLAYER.speed;
     const sp = speed * CARRIERS[me.kit?.carrier ?? 0].speed * dt / len;
     tryMove(me, 'x', mx * sp, h);
     tryMove(me, 'z', mz * sp, h);
@@ -1052,6 +1370,18 @@ function updateMe(dt) {
 }
 
 function updateCamera(dt) {
+  const vo = myVeh !== null && alive ? vehs.get(myVeh) : null;
+  if (vo) { // 3rd Person hinter dem Fahrzeug, Rechtsklick/K = näher ran und zoomen
+    const T = VEHICLES[vo.v.type], aim = rightDown || keys.KeyK;
+    const f = new THREE.Vector3(-Math.sin(me.yaw) * Math.cos(me.pitch), Math.sin(me.pitch), -Math.cos(me.yaw) * Math.cos(me.pitch));
+    const pivot = vo.mesh.position.clone().add(new THREE.Vector3(0, T.eye + (aim ? 0.4 : 1.2), 0));
+    camera.position.copy(pivot).addScaledVector(f, aim ? -4 : -11);
+    camera.position.y = Math.max(camera.position.y, terrain(camera.position.x, camera.position.z) + 0.6);
+    camera.rotation.set(me.pitch, me.yaw, 0);
+    const fov = aim ? 35 : 72;
+    if (Math.abs(camera.fov - fov) > 0.01) { camera.fov += (fov - camera.fov) * Math.min(1, dt * 10); camera.updateProjectionMatrix(); }
+    return;
+  }
   if (joined && !alive) {
     deathT += dt;
     const e = Math.min(1, deathT / 0.6);
@@ -1079,6 +1409,7 @@ function updateCamera(dt) {
 
 // Waffe: Zielen, Laufbewegung, Schwanken, Rückstoß, Nachladeanimation
 function updateViewModel(dt, now, mv) {
+  if (myVeh !== null) { adsT = 0; viewModel.visible = false; document.body.classList.remove('scoped'); return; }
   const W = WEAPONS[me.w];
   const aiming = joined && alive && (rightDown || keys.KeyK) && me.reloading < 0 && !mv.sprint;
   adsT = clamp(adsT + (aiming ? dt : -dt) * 7, 0, 1);
@@ -1129,6 +1460,7 @@ function updateOthers(dt, now) {
   const echoOn = now < echoUntil;
   for (const o of others.values()) {
     const m = o.mesh, ud = m.userData;
+    m.visible = o.p.veh === null || o.p.veh === undefined; // Fahrer sitzt im Fahrzeug
     const showX = echoOn && o.p.alive && Math.hypot(m.position.x - me.x, m.position.z - me.z) < ECHO.radius;
     if (showX !== o.xray) { o.xray = showX; ud.xray.forEach((x) => { x.visible = showX; }); }
     ud.cone.visible = o.light && o.p.alive;
@@ -1184,7 +1516,7 @@ function updateEffects(dt, now) {
     m.rotation.y += dt * 1.5;
     m.position.y = m.userData.baseY + Math.sin(now / 400 + m.position.x) * 0.08;
   }
-  torch.intensity = joined && alive && me.light ? 140 : 0;
+  torch.intensity = joined && alive && me.light && myVeh === null ? 260 : 0;
 }
 
 // Automatische Auflösung: bei niedriger Bildrate etwas runter, sonst wieder hoch
@@ -1216,7 +1548,23 @@ renderer.setAnimationLoop(() => {
   updateViewModel(dt, now, mv);
   updateCamera(dt);
 
-  if (joined && alive) {
+  if (joined && alive && myVeh !== null) {
+    const o = vehs.get(myVeh);
+    if (o && o.v.type === 'tank') {
+      const W = WEAPONS[MG];
+      if ((mouseDown || keys.KeyJ || fireQueued) && now >= drive.mgReady && now - me.lastShot >= W.interval) vehFire('mg', now);
+      if (rocketQueued && now - drive.lastRocket >= ROCKET.cooldown) vehFire('rocket', now);
+    }
+    fireQueued = rocketQueued = false;
+    netTimer += dt;
+    if (netTimer >= 0.05 && o) {
+      netTimer = 0;
+      const p = o.mesh.position;
+      send({ t: 'vstate', x: p.x, y: p.y, z: p.z, yaw: drive.yaw, ty: me.yaw, tp: me.pitch });
+    }
+    statusTimer -= dt;
+    if (statusTimer <= 0) { statusTimer = 0.2; updateStatus(now); }
+  } else if (joined && alive) {
     const W = WEAPONS[me.w];
     const wants = W.auto ? (mouseDown || keys.KeyJ || fireQueued) : fireQueued;
     if (wants && !mv.sprint && me.reloading < 0 && me.ammo[me.w] > 0 && now >= me.switchUntil && now - me.lastShot >= W.interval) shoot(mv.moving);
@@ -1231,6 +1579,7 @@ renderer.setAnimationLoop(() => {
     if (statusTimer <= 0) { statusTimer = 0.25; updateStatus(now); }
   }
   updateOthers(dt, now);
+  updateVehicles(dt, now);
   updateEffects(dt, now);
   if (joined && now < echoUntil) renderEcho();
   else renderer.render(scene, camera);

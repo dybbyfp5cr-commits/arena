@@ -37,6 +37,10 @@ h1 { font-size: 64px; letter-spacing: 12px; margin: 0; text-shadow: 0 4px 20px r
 #scope::after { top: 50%; left: 0; right: 0; height: 1px; }
 body.scoped #scope { display: block; }
 body.scoped #crosshair { display: none; }
+/* Schild: nur durch den Sehschlitz schauen */
+#slit { position: absolute; inset: 0; display: none; background: linear-gradient(to bottom, rgba(22,24,28,.97) 0 42%, rgba(22,24,28,.15) 42% 54%, rgba(22,24,28,.97) 54%); }
+body.shielded #slit { display: block; }
+body.driving #weapons { display: none; }
 
 #score { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; background: rgba(0,0,0,.45); padding: 6px 18px; border-radius: 10px; font-size: 28px; font-weight: 700; }
 #score small { font-size: 12px; opacity: .7; }
@@ -63,7 +67,7 @@ body.scoped #crosshair { display: none; }
 .panel { background: rgba(0,0,0,.5); border-radius: 12px; padding: 10px 14px; width: 290px; text-align: left; }
 .panel h3 { margin: 6px 0; font-size: 14px; opacity: .8; }
 .opts { display: flex; flex-direction: column; gap: 5px; }
-.opts.row3 { flex-direction: row; }
+.opts.row3 { flex-direction: row; flex-wrap: wrap; }
 .opts button { font: 600 14px system-ui; color: #fff; background: #2a2f38; border: 2px solid transparent; border-radius: 8px; padding: 7px 10px; cursor: pointer; display: flex; justify-content: space-between; gap: 10px; flex: 1; }
 .opts button:hover:not(:disabled) { background: #39404b; }
 .opts button.on { border-color: #f5b942; background: #3a3220; }

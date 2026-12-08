@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import {
   MAPS, setMap, PLAYER, WEAPONS, FLASH, WIN_SCORE, RESPAWN_MS, BOTS_PER_TEAM, LOOT_RESPAWN,
-  ROUND_MS, CARRIERS, SHOP, DIFFICULTY, BOT_WEAPON,
+  ROUND_MIN, CARRIERS, SHOP, DIFFICULTY, SHIELD, VEHICLES, ROCKET, MG, terrain, rayVehicle,
   wallDist, rayPlayer, blocked, groundAt, tryMove, clearLine, aimDir, eyeHeight, simulateNade, flashStrength,
 } from './public/shared.js';
 
@@ -40,6 +40,9 @@ let nextId = 1;
 let roundOver = false;
 let roundEnd = 0; // Zeitpunkt, an dem die Runde endet
 let difficulty = 1;
+let roundLen = 1; // Index in ROUND_MIN
+let vehicles = [];
+let botKit = { primary: -1, carrier: 0, medkits: 0, flashUp: 0, shield: false };
 let mapIndex = 0;
 const votes = new Map(); // WebSocket -> Map-Index (auch aus dem Hauptmenü)
 let loot = [];
@@ -50,7 +53,8 @@ function broadcast(m, except) {
   const s = JSON.stringify(m);
   for (const c of wss.clients) if (c !== except && c.readyState === 1) c.send(s);
 }
-const pub = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, x: p.x, y: p.y, z: p.z, yaw: p.yaw, w: p.w, alive: p.alive, kills: p.kills, deaths: p.deaths });
+const pub = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, x: p.x, y: p.y, z: p.z, yaw: p.yaw, w: p.w, alive: p.alive, kills: p.kills, deaths: p.deaths, sh: !!p.kit.shield, veh: p.veh });
+const vpub = (v) => ({ id: v.id, type: v.type, team: v.team, x: v.x, y: v.y, z: v.z, yaw: v.yaw, hp: v.hp, alive: v.alive, driver: v.driver });
 const humans = () => [...players.values()].filter((p) => !p.bot).length;
 const lootState = () => loot.map((l) => ({ id: l.id, type: l.type, x: l.x, y: l.y, z: l.z, on: l.on }));
 function lobby() {
@@ -62,7 +66,7 @@ function lobby() {
   const counts = MAPS.map(() => 0);
   for (const v of votes.values()) counts[v]++;
   const running = humans() > 0 && !roundOver;
-  broadcast({ t: 'lobby', ...c, map: mapIndex, running, left: running ? roundEnd - Date.now() : 0, votes: counts, diff: difficulty });
+  broadcast({ t: 'lobby', ...c, map: mapIndex, running, left: running ? roundEnd - Date.now() : 0, votes: counts, diff: difficulty, len: roundLen });
 }
 function voteWinner(fallback) {
   const counts = MAPS.map(() => 0);
@@ -88,32 +92,54 @@ function loadMap(i) {
   const M = MAPS[i];
   const s = M.size / 2 - 4;
   WAYPOINTS = [];
-  for (let x = -s; x <= s; x += 4) for (let z = -s; z <= s; z += 4) if (!blocked(x, z, 0, 0.8)) WAYPOINTS.push({ x, z });
-  loot = M.loot.map(([x, z, type, y], id) => ({ id, type, x, z, y, on: true, at: 0 }));
+  for (let x = -s; x <= s; x += 4) {
+    for (let z = -s; z <= s; z += 4) {
+      const g = terrain(x, z);
+      const steep = Math.max(Math.abs(terrain(x + 1, z) - g), Math.abs(terrain(x, z + 1) - g)) > 0.8;
+      if (!steep && !blocked(x, z, g, 0.8)) WAYPOINTS.push({ x, z });
+    }
+  }
+  loot = M.loot.map(([x, z, type, y], id) => ({ id, type, x, z, y: y || 0, on: true, at: 0 }));
+  vehicles = (M.vehicles || []).map((v, id) => ({ ...v, id, pad: v, y: terrain(v.x, v.z), hp: VEHICLES[v.type].hp, alive: true, driver: null, tyaw: v.yaw, tpitch: 0, lastRocket: 0 }));
 }
 loadMap(0);
 
 // ---------- Spieler ----------
-function newPlayer(name, team, bot = false, kit = { primary: -1, carrier: 0, medkits: 0, flashUp: 0 }) {
-  return { id: nextId++, name, team, bot, kit, kills: 0, deaths: 0, lastShot: 0, w: bot ? BOT_WEAPON : kit.primary > 0 ? kit.primary : 0, flashes: FLASH.count, armor: 0, medkits: 0, blindUntil: 0, pitch: 0, crouch: false, light: false };
+function newPlayer(name, team, bot = false, kit = botKit) {
+  return { id: nextId++, name, team, bot, kit, kills: 0, deaths: 0, lastShot: 0, w: kit.primary > 0 ? kit.primary : 0, flashes: FLASH.count, armor: 0, medkits: 0, blindUntil: 0, pitch: 0, crouch: false, light: false, veh: null, mgAmmo: WEAPONS[MG].mag, mgReady: 0 };
 }
 // Loadout aus dem Menü prüfen (Münzen verwaltet der Browser)
 function readKit(m) {
   const int = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
+  const shield = m.shield === true;
   return {
-    primary: int(m.primary, 1, WEAPONS.length - 1, -1),
+    primary: shield ? -1 : int(m.primary, 1, 4, -1), // mit Schild nur Pistole
     carrier: int(m.carrier, 0, CARRIERS.length - 1, 0),
     medkits: int(m.medkits, 0, SHOP.medkit.max, 0),
     flashUp: int(m.flashUp, 0, SHOP.flashUp.max, 0),
+    shield,
   };
 }
-const allowed = (p, w) => (p.bot ? w === BOT_WEAPON : w === 0 || w === p.kit.primary);
+function allowed(p, w) {
+  if (p.veh !== null) return w === MG && vehicles[p.veh]?.type === 'tank';
+  return w === 0 || w === p.kit.primary;
+}
+// Bots bekommen nur Ausrüstung, die mindestens ein Spieler freigeschaltet hat (die beste davon)
+function updateBotKit() {
+  const hs = [...players.values()].filter((p) => !p.bot);
+  botKit = {
+    primary: Math.max(-1, ...hs.map((p) => p.kit.primary)),
+    carrier: Math.max(0, ...hs.map((p) => p.kit.carrier)),
+    medkits: 0, flashUp: 0, shield: false,
+  };
+  for (const b of players.values()) if (b.bot) { b.kit = botKit; b.w = botKit.primary > 0 ? botKit.primary : 0; }
+}
 
 function spawn(p, announce = true) {
   const list = MAPS[mapIndex].spawns[p.team];
   const s = list[Math.floor(Math.random() * list.length)];
   Object.assign(p, {
-    x: s.x + (Math.random() - 0.5) * 1.5, y: 0, z: s.z,
+    x: s.x + (Math.random() - 0.5) * 1.5, y: terrain(s.x, s.z), z: s.z, veh: null, aimErr: 0,
     yaw: p.team === 'red' ? Math.PI : 0, pitch: 0, hp: PLAYER.hp, armor: CARRIERS[p.kit.carrier].armor, alive: true,
     flashes: FLASH.count + p.kit.flashUp, medkits: p.kit.medkits, blindUntil: 0, wp: null, target: null, crouch: false,
   });
@@ -121,6 +147,7 @@ function spawn(p, announce = true) {
 }
 
 function kill(killer, victim, head, w) {
+  leaveVehicle(victim, false);
   victim.alive = false;
   victim.deaths++;
   killer.kills++;
@@ -139,7 +166,7 @@ function startRound(i) {
   score.red = score.blue = 0;
   loadMap(i);
   roundOver = false;
-  roundEnd = Date.now() + ROUND_MS;
+  roundEnd = Date.now() + ROUND_MIN[roundLen] * 60000;
   votes.clear();
   for (const p of players.values()) { p.kills = p.deaths = 0; spawn(p, false); }
 }
@@ -162,25 +189,100 @@ function endRound() {
   }, 7000);
 }
 
-function damage(target, amount) {
-  const absorbed = Math.min(target.armor, amount * 0.5);
+// Schaden mit Platten und Schild (Schild hält nur Treffer von vorne ab)
+function damage(target, amount, from) {
+  if (target.kit.shield && from) {
+    const fx = -Math.sin(target.yaw), fz = -Math.cos(target.yaw);
+    const dx = from.x - target.x, dz = from.z - target.z, l = Math.hypot(dx, dz) || 1;
+    if ((fx * dx + fz * dz) / l > 0.2) amount *= SHIELD.front;
+  }
+  const absorbed = Math.min(target.armor, amount * CARRIERS[target.kit.carrier].absorb);
   target.armor -= absorbed;
   target.hp -= Math.round(amount - absorbed);
 }
 
+// ---------- Fahrzeuge ----------
+const eyeOf = (s) => (s.veh !== null && vehicles[s.veh] ? [s.x, s.y + VEHICLES[vehicles[s.veh].type].eye, s.z] : [s.x, s.y + eyeHeight(s), s.z]);
+function leaveVehicle(p, place = true) {
+  const v = p.veh !== null ? vehicles[p.veh] : null;
+  p.veh = null;
+  if (!v) return;
+  v.driver = null;
+  if (place) {
+    const side = VEHICLES[v.type].w / 2 + 1.2;
+    p.x = v.x + Math.cos(v.yaw) * side;
+    p.z = v.z - Math.sin(v.yaw) * side;
+    p.y = groundAt(p.x, p.z, v.y + 1);
+  }
+  broadcast({ t: 'exit', v: v.id, id: p.id, x: p.x, y: p.y, z: p.z });
+}
+function damageVehicle(v, amount, by) {
+  if (!v.alive) return;
+  v.hp -= amount;
+  broadcast({ t: 'vhit', v: v.id, hp: Math.max(0, Math.round(v.hp)), by: by.id });
+  if (v.hp > 0) return;
+  v.alive = false;
+  const driver = v.driver !== null ? players.get(v.driver) : null;
+  broadcast({ t: 'vdead', v: v.id, by: by.id });
+  if (driver && driver.alive) kill(by, driver, false, by.veh !== null ? MG : by.w);
+  v.driver = null;
+  const map = mapIndex;
+  setTimeout(() => {
+    if (map !== mapIndex) return;
+    Object.assign(v, { x: v.pad.x, z: v.pad.z, y: terrain(v.pad.x, v.pad.z), yaw: v.pad.yaw, tyaw: v.pad.yaw, tpitch: 0, hp: VEHICLES[v.type].hp, alive: true, driver: null });
+    broadcast({ t: 'vspawn', vehicle: vpub(v) });
+  }, VEHICLES[v.type].respawn);
+}
+function fireRocket(s, d) {
+  const v = vehicles[s.veh];
+  const o = eyeOf(s);
+  let t = wallDist(o, d, ROCKET.range);
+  for (const p of players.values()) {
+    if (p === s || !p.alive || p.veh !== null) continue;
+    t = Math.min(t, rayPlayer(o, d, p).t);
+  }
+  for (const u of vehicles) if (u !== v && u.alive) t = Math.min(t, rayVehicle(o, d, u));
+  const hit = o.map((c, i) => c + d[i] * t);
+  broadcast({ t: 'rocket', id: s.id, o: o.map(r2), p: hit.map(r2) });
+  const map = mapIndex;
+  setTimeout(() => {
+    if (map !== mapIndex || roundOver) return;
+    broadcast({ t: 'boom', p: hit.map(r2) });
+    for (const p of [...players.values()]) {
+      if (!p.alive || p.team === s.team || p.veh !== null) continue;
+      const dist = Math.hypot(p.x - hit[0], p.y + 1 - hit[1], p.z - hit[2]);
+      if (dist > ROCKET.radius) continue;
+      damage(p, ROCKET.damage * (1 - dist / ROCKET.radius), null);
+      broadcast({ t: 'hit', id: p.id, by: s.id, hp: Math.max(0, p.hp), armor: Math.round(p.armor), head: false });
+      if (p.hp <= 0) kill(s, p, false, MG);
+    }
+    for (const u of vehicles) {
+      if (!u.alive || u.team === s.team) continue;
+      const dist = Math.hypot(u.x - hit[0], u.y + 1 - hit[1], u.z - hit[2]);
+      if (dist < ROCKET.radius + 2) damageVehicle(u, ROCKET.vdamage * Math.min(1, 1.3 - dist / (ROCKET.radius + 2)), s);
+    }
+  }, (t / ROCKET.speed) * 1000);
+}
+
 function fire(s, dirs, wi) {
   const W = WEAPONS[wi];
-  const o = [s.x, s.y + eyeHeight(s), s.z];
+  const o = eyeOf(s);
   const ends = [];
   const dmg = new Map();
   for (const d of dirs) {
     let best = wallDist(o, d, W.range), target = null, head = false;
     for (const p of players.values()) {
-      if (p === s || !p.alive || p.team === s.team) continue;
+      if (p === s || !p.alive || p.team === s.team || p.veh !== null) continue;
       const hit = rayPlayer(o, d, p);
       if (hit.t < best) { best = hit.t; target = p; head = hit.head; }
     }
+    for (const v of vehicles) {
+      if (!v.alive || v.team === s.team) continue;
+      const t = rayVehicle(o, d, v);
+      if (t < best) { best = t; target = v; head = false; }
+    }
     ends.push(o.map((v, i) => r2(v + d[i] * best)));
+    if (target && target.type) { damageVehicle(target, W.body * VEHICLES[target.type].mul, s); continue; }
     if (target) {
       const falloff = W.pellets > 1 ? Math.max(0.35, 1 - best / W.range) : 1;
       const e = dmg.get(target) || { amount: 0, head: false };
@@ -192,7 +294,7 @@ function fire(s, dirs, wi) {
   broadcast({ t: 'shot', id: s.id, w: wi, o: o.map(r2), e: ends }, s.ws);
   for (const [target, e] of dmg) {
     if (!target.alive) continue;
-    damage(target, e.amount);
+    damage(target, e.amount, s);
     broadcast({ t: 'hit', id: target.id, by: s.id, hp: Math.max(0, target.hp), armor: Math.round(target.armor), head: e.head });
     if (target.hp <= 0) kill(s, target, e.head, wi);
   }
@@ -227,11 +329,13 @@ function checkLoot(now) {
     for (const p of players.values()) {
       if (!p.alive || Math.hypot(p.x - l.x, p.z - l.z) > 1.3 || Math.abs(p.y - l.y) > 1.5) continue;
       if (l.type === 'health' && p.hp >= PLAYER.hp) continue;
-      if (l.type === 'armor' && p.armor >= 100) continue;
+      const maxArmor = Math.max(100, CARRIERS[p.kit.carrier].armor);
+      if (l.type === 'armor' && p.armor >= maxArmor) continue;
+      if (p.veh !== null) continue;
       if (p.bot && (l.type === 'ammo' || l.type === 'flash')) continue;
       if (l.type === 'flash' && p.flashes >= FLASH.max + p.kit.flashUp) continue;
       if (l.type === 'health') p.hp = Math.min(PLAYER.hp, p.hp + 50);
-      if (l.type === 'armor') p.armor = Math.min(100, p.armor + 50);
+      if (l.type === 'armor') p.armor = Math.min(maxArmor, p.armor + 50);
       if (l.type === 'flash') p.flashes++;
       l.on = false;
       l.at = now + LOOT_RESPAWN;
@@ -277,7 +381,7 @@ function pickWaypoint(b, now) {
     const d = Math.hypot(w.x - b.x, w.z - b.z);
     if (d < 4 || d > 28) return false;
     if (push && (w.z - b.z) * forward < -2) return false;
-    return clearLine(eye, [w.x, 1, w.z]);
+    return clearLine(eye, [w.x, terrain(w.x, w.z) + 1, w.z]);
   });
   const pool = options.length ? options : WAYPOINTS;
   b.wp = pool[Math.floor(Math.random() * pool.length)];
@@ -295,27 +399,51 @@ function botThink(b, dt, now) {
     for (const p of players.values()) {
       if (!p.alive || p.team === b.team) continue;
       const d = Math.hypot(p.x - b.x, p.z - b.z);
-      if (d < td && clearLine(eye, [p.x, p.y + (p.crouch ? 0.9 : 1.3), p.z])) { target = p; td = d; }
+      if (d < td && clearLine(eye, [p.x, p.y + (p.veh !== null ? 1.2 : p.crouch ? 0.9 : 1.3), p.z])) { target = p; td = d; }
     }
   }
 
   if (target) {
-    if (b.target !== target.id) { b.target = target.id; b.reactAt = now + D.react[0] + Math.random() * (D.react[1] - D.react[0]); }
-    const dx = target.x - b.x, dz = target.z - b.z;
-    b.yaw = Math.atan2(-dx, -dz);
-    b.pitch = Math.atan2(target.y + (target.crouch ? 0.8 : 1.2) - (b.y + PLAYER.eye), Math.hypot(dx, dz));
+    // Realistisches Zielen: beim Erfassen ungenau, Fadenkreuz wandert langsam aufs Ziel und beruhigt sich;
+    // Bewegung des Ziels und eigenes Laufen machen es wieder unruhiger
+    if (b.target !== target.id) {
+      b.target = target.id;
+      b.reactAt = now + D.react[0] + Math.random() * (D.react[1] - D.react[0]);
+      b.aimErr = (0.08 + td * 0.004) * D.err;
+      b.seed = Math.random() * 100;
+    }
+    const W = WEAPONS[b.w];
+    const dx = target.x - b.x, dz = target.z - b.z, dist = Math.hypot(dx, dz);
+    const aimH = target.veh !== null ? 1 : target.crouch ? 0.8 : 1.15;
+    b.aimErr = b.aimErr * Math.exp(-D.settle * dt) + (target.spd || 0) * 0.006 * D.err * dt * 10;
+    b.aimErr = Math.max(b.aimErr, 0.004 * D.err);
+    const wob = (now / 1000 + b.seed);
+    const wantYaw = Math.atan2(-dx, -dz) + Math.sin(wob * 2.3) * b.aimErr;
+    const wantPitch = Math.atan2(target.y + aimH - (b.y + PLAYER.eye), dist) + Math.cos(wob * 1.9) * b.aimErr * 0.6;
+    const step = D.turn * dt;
+    const dy = angleDiff(wantYaw, b.yaw);
+    b.yaw += Math.max(-step, Math.min(step, dy));
+    b.pitch += Math.max(-step, Math.min(step, wantPitch - b.pitch));
+    const onTarget = Math.abs(angleDiff(Math.atan2(-dx, -dz), b.yaw)) < 0.06 + 0.6 / Math.max(dist, 1);
+    const faceYaw = Math.atan2(-dx, -dz);
     if (!(now < b.strafeUntil)) { b.strafe = Math.random() < 0.5 ? -1 : 1; b.strafeUntil = now + 500 + Math.random() * 1000; }
     const fwd = td > 20 ? 1 : td < 8 ? -0.6 : 0;
-    const mx = Math.cos(b.yaw) * b.strafe - Math.sin(b.yaw) * fwd;
-    const mz = -Math.sin(b.yaw) * b.strafe - Math.cos(b.yaw) * fwd;
+    const mx = Math.cos(faceYaw) * b.strafe - Math.sin(faceYaw) * fwd;
+    const mz = -Math.sin(faceYaw) * b.strafe - Math.cos(faceYaw) * fwd;
     const l = Math.hypot(mx, mz) || 1;
-    if (botMove(b, mx / l, mz / l, PLAYER.speed * 0.55 * dt) < 0.001) b.strafe *= -1;
-    if (now >= b.reactAt && now >= (b.pauseUntil || 0) && now - b.lastShot >= WEAPONS[BOT_WEAPON].interval * D.rate && !roundOver) {
+    const moved = botMove(b, mx / l, mz / l, PLAYER.speed * 0.55 * dt);
+    if (moved < 0.001) b.strafe *= -1;
+    if (onTarget && now >= b.reactAt && now >= (b.pauseUntil || 0) && now - b.lastShot >= W.interval * D.rate && dist < W.range && !roundOver) {
       b.lastShot = now;
-      const err = (0.03 + td * 0.0012 + (target.crouch ? 0.01 : 0)) * D.err;
-      fire(b, [aimDir(b.yaw + (Math.random() - 0.5) * err * 2, b.pitch + (Math.random() - 0.5) * err * 2)], BOT_WEAPON);
+      const spread = (W.scope ? W.spread * 0.3 : W.spread) * (moved > 0.001 ? 1.5 : 1);
+      const dirs = [];
+      for (let i = 0; i < W.pellets; i++) {
+        dirs.push(aimDir(b.yaw + (Math.random() - 0.5) * spread * 2, b.pitch + (Math.random() - 0.5) * spread * 2));
+      }
+      fire(b, dirs, b.w);
+      b.aimErr += W.kick * 0.8; // Rückstoß
       b.burst = (b.burst || 0) + 1;
-      if (b.burst >= 4 + Math.floor(Math.random() * 4)) { b.burst = 0; b.pauseUntil = now + 500 + Math.random() * 600; }
+      if (b.burst >= (W.auto ? 4 + Math.floor(Math.random() * 4) : 3)) { b.burst = 0; b.pauseUntil = now + 400 + Math.random() * 600; }
     }
   } else {
     b.target = null;
@@ -343,17 +471,21 @@ wss.on('connection', (ws) => {
     // Aus dem Hauptmenü: Map-Stimme und Bot-Schwierigkeit (gilt für beide Teams)
     if (m.t === 'vote' && Number.isInteger(m.map) && MAPS[m.map]) { votes.set(ws, m.map); lobby(); return; }
     if (m.t === 'diff' && Number.isInteger(m.d) && DIFFICULTY[m.d]) { difficulty = m.d; lobby(); return; }
+    if (m.t === 'len' && Number.isInteger(m.l) && ROUND_MIN[m.l]) { roundLen = m.l; lobby(); return; }
 
     if (m.t === 'join' && !me) {
       if (roundOver) return send(ws, { t: 'menu' });
       const team = m.team === 'blue' ? 'blue' : 'red';
       const name = String(m.name || '').trim().slice(0, 16) || 'Spieler';
-      if (!humans()) startRound(voteWinner(mapIndex));
+      const fresh = !humans();
+      if (fresh) startRound(voteWinner(mapIndex));
       me = ws.me = newPlayer(name, team, false, readKit(m));
       me.ws = ws;
       spawn(me, false);
       players.set(me.id, me);
-      send(ws, { t: 'welcome', id: me.id, players: [...players.values()].map(pub), score, map: mapIndex, loot: lootState(), bots: teamBots, left: roundEnd - Date.now(), flashes: me.flashes, medkits: me.medkits, armor: me.armor });
+      updateBotKit();
+      if (fresh) for (const b of players.values()) if (b.bot) spawn(b, false);
+      send(ws, { t: 'welcome', id: me.id, players: [...players.values()].map(pub), score, map: mapIndex, loot: lootState(), bots: teamBots, left: roundEnd - Date.now(), vehicles: vehicles.map(vpub) });
       broadcast({ t: 'join', player: pub(me) }, ws);
       if (m.bots === false && teamBots[team]) { teamBots[team] = false; syncBots(); broadcast({ t: 'bots', team, on: false, by: me.id }); }
       else lobby();
@@ -369,9 +501,43 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (m.t === 'state' && me.alive) {
+    // ---- Fahrzeuge: einsteigen (E), aussteigen, fahren, Rakete ----
+    if (m.t === 'enter' && me.alive && me.veh === null && !roundOver) {
+      const v = vehicles[m.v];
+      if (!v || !v.alive || v.driver !== null || v.team !== me.team || Math.hypot(v.x - me.x, v.z - me.z) > 5) return;
+      v.driver = me.id;
+      me.veh = v.id;
+      me.crouch = false;
+      Object.assign(me, { x: v.x, y: v.y, z: v.z });
+      if (v.type === 'tank') { me.w = MG; me.mgAmmo = WEAPONS[MG].mag; }
+      broadcast({ t: 'enter', v: v.id, id: me.id });
+      return;
+    }
+    if (m.t === 'exit' && me.veh !== null) {
+      leaveVehicle(me);
+      me.w = me.kit.primary > 0 ? me.kit.primary : 0;
+      return;
+    }
+    if (m.t === 'vstate' && me.alive && me.veh !== null) {
+      const v = vehicles[me.veh], h = MAPS[mapIndex].size / 2 - 1;
+      const x = num(m.x, -h, h), y = num(m.y, -5, 80), z = num(m.z, -h, h);
+      const yaw = num(m.yaw, -1e6, 1e6), ty = num(m.ty, -1e6, 1e6), tp = num(m.tp, -0.6, 0.8);
+      if ([x, y, z, yaw, ty, tp].some((n) => n === null)) return;
+      Object.assign(v, { x, y, z, yaw, tyaw: ty, tpitch: tp });
+      Object.assign(me, { x, y, z, yaw: ty, pitch: tp });
+      return;
+    }
+    if (m.t === 'rocket' && me.alive && me.veh !== null && !roundOver) {
+      const v = vehicles[me.veh], d = unit(m.d), now = Date.now();
+      if (v.type !== 'tank' || !d || now - v.lastRocket < ROCKET.cooldown - 100) return;
+      v.lastRocket = now;
+      fireRocket(me, d);
+      return;
+    }
+
+    if (m.t === 'state' && me.alive && me.veh === null) {
       const h = MAPS[mapIndex].size / 2;
-      const x = num(m.x, -h, h), y = num(m.y, 0, 20), z = num(m.z, -h, h);
+      const x = num(m.x, -h, h), y = num(m.y, -5, 80), z = num(m.z, -h, h);
       const yaw = num(m.yaw, -1e6, 1e6), pitch = num(m.pitch, -1.6, 1.6);
       if (x === null || y === null || z === null || yaw === null || pitch === null) return;
       Object.assign(me, { x, y, z, yaw, pitch, crouch: !!m.c, light: !!m.f });
@@ -386,6 +552,10 @@ wss.on('connection', (ws) => {
       if (!Array.isArray(m.d) || m.d.length < 1 || m.d.length > W.pellets) return;
       const dirs = m.d.map(unit);
       if (dirs.some((d) => !d)) return;
+      if (m.w === MG) { // 100 Schuss, dann 5 s Nachladen
+        if (now < me.mgReady) return;
+        if (--me.mgAmmo <= 0) { me.mgAmmo = W.mag; me.mgReady = now + W.reload; }
+      }
       me.lastShot = now;
       me.w = m.w;
       fire(me, dirs, m.w);
@@ -411,8 +581,10 @@ wss.on('connection', (ws) => {
     votes.delete(ws);
     const me = ws.me;
     if (!me) return lobby();
+    leaveVehicle(me, false);
     players.delete(me.id);
     broadcast({ t: 'leave', id: me.id });
+    updateBotKit();
     // Wenn ein Team keine echten Spieler mehr hat, kommen seine Bots zurück
     if (![...players.values()].some((p) => !p.bot && p.team === me.team) && !teamBots[me.team]) {
       teamBots[me.team] = true;
@@ -436,7 +608,15 @@ setInterval(() => {
     for (const p of players.values()) if (p.bot) { botThink(p, dt, now); p.light = dark; }
     checkLoot(now);
   }
-  broadcast({ t: 'snap', p: [...players.values()].map((p) => [p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), p.w, (p.crouch ? 1 : 0) | (p.light ? 2 : 0)]) });
+  for (const p of players.values()) { // Tempo für das Zielen der Bots
+    p.spd = Math.hypot(p.x - (p.lx ?? p.x), p.z - (p.lz ?? p.z)) / Math.max(dt, 0.01);
+    p.lx = p.x; p.lz = p.z;
+  }
+  broadcast({
+    t: 'snap',
+    p: [...players.values()].map((p) => [p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), p.w, (p.crouch ? 1 : 0) | (p.light ? 2 : 0)]),
+    v: vehicles.map((v) => [v.id, r2(v.x), r2(v.y), r2(v.z), r2(v.yaw), r2(v.tyaw), r2(v.tpitch)]),
+  });
 }, 50);
 
 setInterval(() => {

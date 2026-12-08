@@ -25,9 +25,11 @@
     <p id="roundInfo" class="small"></p>
     <div class="cols">
       <div class="panel"><h3>Map-Abstimmung</h3><div id="mapVote" class="opts"></div>
-        <h3>Bot-Schwierigkeit (beide Teams)</h3><div id="diffBtns" class="opts row3"></div></div>
+        <h3>Bot-Schwierigkeit (beide Teams)</h3><div id="diffBtns" class="opts row3"></div>
+        <h3>Rundenlänge</h3><div id="lenBtns" class="opts row3"></div></div>
       <div class="panel"><h3>Loadout · Hauptwaffe</h3><div id="primaryBtns" class="opts"></div>
-        <h3>Plattenträger</h3><div id="carrierBtns" class="opts"></div></div>
+        <h3>Plattenträger</h3><div id="carrierBtns" class="opts"></div>
+        <h3>Schild</h3><div id="shieldBtns" class="opts"></div></div>
       <div class="panel"><h3>Shop</h3><div id="shop" class="opts"></div></div>
     </div>
     <label class="check"><input type="checkbox" id="botsOwn" checked> Bots in meinem Team</label>
@@ -41,13 +43,15 @@
       <tr><td>Linksklick / J</td><td>schießen</td><td>Rechtsklick / K</td><td>zielen / Zielfernrohr</td><td>R</td><td>nachladen</td></tr>
       <tr><td>G</td><td>Blendgranate</td><td>Q</td><td>Echo (Röntgen)</td><td>F</td><td>Taschenlampe</td></tr>
       <tr><td>B</td><td>Bots im Team an/aus</td><td>Tab</td><td>Punkte</td><td>ESC</td><td>Maus frei</td></tr>
-      <tr><td>H</td><td>Medkit</td><td colspan="4">Runde: 5 Minuten · Siegerteam +100 Münzen, sonst +30, +10 pro Kill</td></tr>
+      <tr><td>H</td><td>Medkit</td><td>E</td><td>Fahrzeug ein/aus (Berge)</td><td>Leertaste</td><td>Panzer-Rakete</td></tr>
+      <tr><td colspan="6">Siegerteam +100 Münzen, sonst +30, +10 pro Kill · Fahrzeug: WASD fahren, Maus zielen, Rechtsklick zoomen, Linksklick MG</td></tr>
     </table>
   </div>
 
   <div id="hud" class="hidden">
     <div id="crosshair"></div>
     <div id="scope"></div>
+    <div id="slit"></div>
     <div id="mapLabel"></div>
     <div id="score"><span class="r" id="sRed">0</span><small id="goal"></small><span class="b" id="sBlue">0</span></div>
     <div id="feed"></div>
