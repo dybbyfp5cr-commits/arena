@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import {
   MAPS, setMap, PLAYER, WEAPONS, FLASH, WIN_SCORE, RESPAWN_MS, BOTS_PER_TEAM, LOOT_RESPAWN,
-  ROUND_MIN, CARRIERS, SHOP, DIFFICULTY, SHIELD, VEHICLES, ROCKET, MG, terrain, rayVehicle,
+  ROUND_MIN, CARRIERS, SHOP, DIFFICULTY, SHIELD, VEHICLES, ROCKET, MG, terrain, rayVehicle, raySphere, KNIFE, HELMET, EQUIP, BOMBER,
   wallDist, rayPlayer, blocked, groundAt, tryMove, clearLine, aimDir, eyeHeight, simulateNade, flashStrength,
 } from './public/shared.js';
 
@@ -47,13 +47,16 @@ let mapIndex = 0;
 const votes = new Map(); // WebSocket -> Map-Index (auch aus dem Hauptmenü)
 let loot = [];
 let WAYPOINTS = [];
+// Ausrüstung in der Welt: Tretminen, Giftgaswolken, Kampfhunde; WORLD = Luftangriff (kein Team)
+let mines = [], gasClouds = [], dogs = [], nextObj = 1, nextRaid = 0;
+const WORLD = { id: 0, team: null, kills: 0, veh: null, w: 'bomb', alive: true };
 
 const send = (ws, m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 function broadcast(m, except) {
   const s = JSON.stringify(m);
   for (const c of wss.clients) if (c !== except && c.readyState === 1) c.send(s);
 }
-const pub = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, x: p.x, y: p.y, z: p.z, yaw: p.yaw, w: p.w, alive: p.alive, kills: p.kills, deaths: p.deaths, sh: !!p.kit.shield, veh: p.veh });
+const pub = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, x: p.x, y: p.y, z: p.z, yaw: p.yaw, w: p.w, alive: p.alive, kills: p.kills, deaths: p.deaths, sh: !!p.kit.shield, hm: !!p.kit.helmet, veh: p.veh });
 const vpub = (v) => ({ id: v.id, type: v.type, team: v.team, x: v.x, y: v.y, z: v.z, yaw: v.yaw, hp: v.hp, alive: v.alive, driver: v.driver });
 const humans = () => [...players.values()].filter((p) => !p.bot).length;
 const lootState = () => loot.map((l) => ({ id: l.id, type: l.type, x: l.x, y: l.y, z: l.z, on: l.on }));
@@ -99,6 +102,8 @@ function loadMap(i) {
       if (!steep && !blocked(x, z, g, 0.8)) WAYPOINTS.push({ x, z });
     }
   }
+  mines = []; gasClouds = []; dogs = [];
+  nextRaid = Date.now() + BOMBER.every;
   loot = M.loot.map(([x, z, type, y], id) => ({ id, type, x, z, y: y || 0, on: true, at: 0 }));
   vehicles = (M.vehicles || []).map((v, id) => ({ ...v, id, pad: v, y: terrain(v.x, v.z), hp: VEHICLES[v.type].hp, alive: true, driver: null, tyaw: v.yaw, tpitch: 0, lastRocket: 0 }));
 }
@@ -106,23 +111,25 @@ loadMap(0);
 
 // ---------- Spieler ----------
 function newPlayer(name, team, bot = false, kit = botKit) {
-  return { id: nextId++, name, team, bot, kit, kills: 0, deaths: 0, lastShot: 0, w: kit.primary > 0 ? kit.primary : 0, flashes: FLASH.count, armor: 0, medkits: 0, blindUntil: 0, pitch: 0, crouch: false, light: false, veh: null, mgAmmo: WEAPONS[MG].mag, mgReady: 0 };
+  return { id: nextId++, name, team, bot, kit, kills: 0, deaths: 0, lastShot: 0, w: kit.primary > 0 ? kit.primary : 0, flashes: FLASH.count, armor: 0, medkits: 0, blindUntil: 0, cd: {}, pitch: 0, crouch: false, light: false, veh: null, mgAmmo: WEAPONS[MG].mag, mgReady: 0 };
 }
 // Loadout aus dem Menü prüfen (Münzen verwaltet der Browser)
 function readKit(m) {
   const int = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
   const shield = m.shield === true;
   return {
-    primary: shield ? -1 : int(m.primary, 1, 4, -1), // mit Schild nur Pistole
+    primary: shield || m.primary === MG ? -1 : int(m.primary, 1, 7, -1), // mit Schild nur Pistole
     carrier: int(m.carrier, 0, CARRIERS.length - 1, 0),
     medkits: int(m.medkits, 0, SHOP.medkit.max, 0),
     flashUp: int(m.flashUp, 0, SHOP.flashUp.max, 0),
     shield,
+    helmet: m.helmet === true,
+    equip: Array.isArray(m.equip) ? [...new Set(m.equip.filter((k) => EQUIP[k]))] : [],
   };
 }
 function allowed(p, w) {
   if (p.veh !== null) return w === MG && vehicles[p.veh]?.type === 'tank';
-  return w === 0 || w === p.kit.primary;
+  return w === 0 || w === KNIFE || w === p.kit.primary;
 }
 // Bots bekommen nur Ausrüstung, die mindestens ein Spieler freigeschaltet hat (die beste davon)
 function updateBotKit() {
@@ -130,7 +137,7 @@ function updateBotKit() {
   botKit = {
     primary: Math.max(-1, ...hs.map((p) => p.kit.primary)),
     carrier: Math.max(0, ...hs.map((p) => p.kit.carrier)),
-    medkits: 0, flashUp: 0, shield: false,
+    medkits: 0, flashUp: 0, shield: false, helmet: hs.some((p) => p.kit.helmet), equip: [],
   };
   for (const b of players.values()) if (b.bot) { b.kit = botKit; b.w = botKit.primary > 0 ? botKit.primary : 0; }
 }
@@ -150,14 +157,14 @@ function kill(killer, victim, head, w) {
   leaveVehicle(victim, false);
   victim.alive = false;
   victim.deaths++;
-  killer.kills++;
-  score[killer.team]++;
+  const credit = killer.team && killer !== victim; // Luftangriff oder Selbst-Kill: kein Punkt
+  if (credit) { killer.kills++; score[killer.team]++; }
   broadcast({ t: 'kill', killer: killer.id, victim: victim.id, head, w, score });
   setTimeout(() => {
     if (players.has(victim.id) && !victim.alive && !roundOver) spawn(victim);
   }, RESPAWN_MS);
 
-  if (score[killer.team] >= WIN_SCORE) endRound();
+  if (credit && score[killer.team] >= WIN_SCORE) endRound();
 }
 
 // ---------- Runden ----------
@@ -233,20 +240,22 @@ function damageVehicle(v, amount, by) {
     broadcast({ t: 'vspawn', vehicle: vpub(v) });
   }, VEHICLES[v.type].respawn);
 }
-function fireRocket(s, d) {
-  const v = vehicles[s.veh];
+function fireRocket(s, d, wi = MG) {
+  const v = s.veh !== null ? vehicles[s.veh] : null;
+  const R = WEAPONS[wi].rocket, speed = R ? R.speed : ROCKET.speed;
   const o = eyeOf(s);
-  let t = wallDist(o, d, ROCKET.range);
+  let t = wallDist(o, d, R ? WEAPONS[wi].range : ROCKET.range);
   for (const p of players.values()) {
     if (p === s || !p.alive || p.veh !== null) continue;
     t = Math.min(t, rayPlayer(o, d, p).t);
   }
   for (const u of vehicles) if (u !== v && u.alive) t = Math.min(t, rayVehicle(o, d, u));
   const hit = o.map((c, i) => c + d[i] * t);
-  broadcast({ t: 'rocket', id: s.id, o: o.map(r2), p: hit.map(r2) });
+  broadcast({ t: 'rocket', id: s.id, o: o.map(r2), p: hit.map(r2), sp: speed });
   const map = mapIndex;
   setTimeout(() => {
     if (map !== mapIndex || roundOver) return;
+    if (R) { blast([hit[0] - d[0] * 0.3, hit[1] - d[1] * 0.3, hit[2] - d[2] * 0.3], R.radius, R.dmg, s, wi, R.vdamage); return; }
     broadcast({ t: 'boom', p: hit.map(r2) });
     for (const p of [...players.values()]) {
       if (!p.alive || p.team === s.team || p.veh !== null) continue;
@@ -261,7 +270,140 @@ function fireRocket(s, d) {
       const dist = Math.hypot(u.x - hit[0], u.y + 1 - hit[1], u.z - hit[2]);
       if (dist < ROCKET.radius + 2) damageVehicle(u, ROCKET.vdamage * Math.min(1, 1.3 - dist / (ROCKET.radius + 2)), s);
     }
-  }, (t / ROCKET.speed) * 1000);
+  }, (t / speed) * 1000);
+}
+
+// Explosion mit Flächenschaden (Granate, Mine, Raketenwerfer, Bombe). Deckung zwischen Explosion und Körper schützt.
+function blast(p, r, dmg, by, w, vdmg = 0) {
+  broadcast({ t: 'boom', p: p.map(r2) });
+  const top = [p[0], p[1] + 0.3, p[2]];
+  for (const t of [...players.values()]) {
+    if (!t.alive || t.veh !== null || (by.team && t.team === by.team && t !== by)) continue;
+    const c = [t.x, t.y + 1, t.z], dist = Math.hypot(c[0] - p[0], c[1] - p[1], c[2] - p[2]);
+    if (dist > r || !clearLine(top, c)) continue;
+    damage(t, dmg * (1 - 0.7 * dist / r), { x: p[0], z: p[2] });
+    broadcast({ t: 'hit', id: t.id, by: by.id, hp: Math.max(0, Math.ceil(t.hp)), armor: Math.round(t.armor), head: false });
+    if (t.hp <= 0) kill(by, t, false, w);
+  }
+  for (const g of dogs) if (g.team !== by.team && Math.hypot(g.x - p[0], g.z - p[2]) < r) g.hp -= dmg;
+  if (vdmg) for (const u of vehicles) {
+    if (!u.alive || (by.team && u.team === by.team)) continue;
+    const dist = Math.hypot(u.x - p[0], u.y + 1 - p[1], u.z - p[2]);
+    if (dist < r + 2) damageVehicle(u, vdmg * Math.min(1, 1.3 - dist / (r + 2)), by);
+  }
+}
+
+// ---------- Ausrüstung: Handgranate, Giftgas, Tretmine, Kampfhund ----------
+function throwNade(s, d, kind) {
+  const o = [s.x + d[0] * 0.6, s.y + eyeHeight(s) + d[1] * 0.6, s.z + d[2] * 0.6];
+  const v = [d[0] * FLASH.speed, d[1] * FLASH.speed + 3, d[2] * FLASH.speed];
+  const pts = simulateNade(o, v), p = pts[pts.length - 1], map = mapIndex;
+  broadcast({ t: 'nade', id: s.id, o, v, k: kind });
+  setTimeout(() => {
+    if (map !== mapIndex || roundOver) return;
+    if (kind === 'frag') blast(p, EQUIP.frag.radius, EQUIP.frag.dmg, s, 'frag', 120);
+    else {
+      gasClouds.push({ p, owner: s, team: s.team, until: Date.now() + EQUIP.gas.time });
+      broadcast({ t: 'gas', p: p.map(r2), time: EQUIP.gas.time });
+    }
+  }, FLASH.fuse);
+}
+function useEquip(s, k, d) {
+  if (k === 'frag' || k === 'gas') return throwNade(s, d, k);
+  const fx = -Math.sin(s.yaw), fz = -Math.cos(s.yaw);
+  if (k === 'mine') {
+    const own = mines.filter((m) => m.owner === s);
+    if (own.length >= EQUIP.mine.max) { mines = mines.filter((m) => m !== own[0]); broadcast({ t: 'mineGone', id: own[0].id }); }
+    const m = { id: nextObj++, owner: s, team: s.team, x: s.x + fx * 0.8, z: s.z + fz * 0.8, armAt: Date.now() + 1500 };
+    m.y = groundAt(m.x, m.z, s.y + 0.5);
+    mines.push(m);
+    broadcast({ t: 'mine', id: m.id, team: m.team, p: [r2(m.x), r2(m.y), r2(m.z)] });
+    return;
+  }
+  if (k === 'dog') {
+    const own = dogs.filter((g) => g.owner === s);
+    if (own.length >= EQUIP.dog.max) own[0].hp = 0;
+    let x = s.x + fx * 1.2, z = s.z + fz * 1.2;
+    if (blocked(x, z, s.y + 0.1, 0.35, 0.8)) { x = s.x; z = s.z; }
+    dogs.push({ id: nextObj++, dog: true, owner: s, team: s.team, x, z, y: groundAt(x, z, s.y + 0.5), yaw: s.yaw, hp: EQUIP.dog.hp, until: Date.now() + EQUIP.dog.life, lastBite: 0 });
+  }
+}
+// Kampfhund: rennt zum nächsten sichtbaren Gegner und beißt, sonst folgt er dem Besitzer
+function dogThink(g, dt, now) {
+  const E = EQUIP.dog, eye = [g.x, g.y + 0.6, g.z];
+  let target = null, td = 45;
+  for (const p of players.values()) {
+    if (!p.alive || p.team === g.team || p.veh !== null) continue;
+    const d = Math.hypot(p.x - g.x, p.z - g.z);
+    if (d < td && clearLine(eye, [p.x, p.y + 1, p.z])) { target = p; td = d; }
+  }
+  const goal = target || (g.owner.alive ? g.owner : null);
+  if (!goal) return;
+  const dx = goal.x - g.x, dz = goal.z - g.z, dist = Math.hypot(dx, dz) || 1;
+  if (target && dist < 1.5) {
+    if (now - g.lastBite > 800) {
+      g.lastBite = now;
+      damage(target, E.bite, g);
+      broadcast({ t: 'hit', id: target.id, by: g.owner.id, hp: Math.max(0, Math.ceil(target.hp)), armor: Math.round(target.armor), head: false });
+      if (target.hp <= 0) kill(g.owner, target, false, 'dog');
+    }
+    g.yaw = Math.atan2(-dx, -dz);
+    return;
+  }
+  if (!target && dist < 3) return;
+  const mx = dx / dist, mz = dz / dist;
+  const step = E.speed * (target ? 1 : 0.7) * dt, p = { x: g.x, y: g.y, z: g.z };
+  const okx = tryMove(p, 'x', mx * step, 0.8, 0.35), okz = tryMove(p, 'z', mz * step, 0.8, 0.35);
+  if (!okx && !okz) { // festgefahren: seitlich ausweichen
+    g.side = g.side || (Math.random() < 0.5 ? 1 : -1);
+    tryMove(p, 'x', -mz * g.side * step, 0.8, 0.35);
+    tryMove(p, 'z', mx * g.side * step, 0.8, 0.35);
+  }
+  p.y = groundAt(p.x, p.z, p.y + 0.5);
+  Object.assign(g, { x: p.x, y: p.y, z: p.z, yaw: Math.atan2(-mx, -mz) });
+}
+function updateEquip(dt, now) {
+  for (const g of dogs) dogThink(g, dt, now);
+  dogs = dogs.filter((g) => g.hp > 0 && now < g.until && players.has(g.owner.id));
+  for (const m of [...mines]) {
+    if (now < m.armAt) continue;
+    const near = [...players.values()].some((p) => p.alive && p.team !== m.team && Math.hypot(p.x - m.x, p.z - m.z) < (p.veh !== null ? 2.6 : 1.3) && Math.abs(p.y - m.y) < 1.2);
+    if (!near) continue;
+    mines = mines.filter((x) => x !== m);
+    broadcast({ t: 'mineGone', id: m.id });
+    blast([m.x, m.y + 0.2, m.z], EQUIP.mine.radius, EQUIP.mine.dmg, m.owner, 'mine', 300);
+  }
+  gasClouds = gasClouds.filter((c) => now < c.until);
+  for (const c of gasClouds) {
+    for (const p of [...players.values()]) {
+      if (!p.alive || p.team === c.team || p.veh !== null || Math.hypot(p.x - c.p[0], p.y + 1 - c.p[1], p.z - c.p[2]) > EQUIP.gas.radius) continue;
+      p.hp -= EQUIP.gas.dps * dt; // Gas geht durch die Weste
+      if (p.hp <= 0 || now - (p.gasMsg || 0) > 400) {
+        p.gasMsg = now;
+        broadcast({ t: 'hit', id: p.id, by: c.owner.id, hp: Math.max(0, Math.ceil(p.hp)), armor: Math.round(p.armor), head: false });
+      }
+      if (p.hp <= 0) kill(c.owner, p, false, 'gas');
+    }
+  }
+}
+// Luftangriff: Bomber überfliegt die Map auf einer zufälligen Linie und wirft einen Bombenteppich
+function raid() {
+  const s = MAPS[mapIndex].size / 2 - 6, alongX = Math.random() < 0.5, off = (Math.random() * 2 - 1) * s * 0.8, dir = Math.random() < 0.5 ? 1 : -1;
+  const a = alongX ? [-s * dir, off] : [off, -s * dir], b = alongX ? [s * dir, off] : [off, s * dir];
+  broadcast({ t: 'raid', a, b, warn: BOMBER.warn, fly: BOMBER.fly });
+  const map = mapIndex;
+  for (let i = 0; i < BOMBER.bombs; i++) {
+    const k = (i + 0.5) / BOMBER.bombs;
+    const x = a[0] + (b[0] - a[0]) * k + (Math.random() - 0.5) * 6, z = a[1] + (b[1] - a[1]) * k + (Math.random() - 0.5) * 6;
+    setTimeout(() => {
+      if (map !== mapIndex || roundOver) return;
+      blast([x, groundAt(x, z, 60) + 0.3, z], BOMBER.radius, BOMBER.dmg, WORLD, 'bomb', 600);
+    }, BOMBER.warn + BOMBER.fly * k + 900);
+  }
+}
+function useWeapon(s, dirs, wi) {
+  if (WEAPONS[wi].rocket) fireRocket(s, dirs[0], wi);
+  else fire(s, dirs, wi);
 }
 
 function fire(s, dirs, wi) {
@@ -281,12 +423,18 @@ function fire(s, dirs, wi) {
       const t = rayVehicle(o, d, v);
       if (t < best) { best = t; target = v; head = false; }
     }
+    for (const g of dogs) {
+      if (g.team === s.team) continue;
+      const t = raySphere(o, d, [g.x, g.y + 0.5, g.z], 0.55);
+      if (t < best) { best = t; target = g; head = false; }
+    }
     ends.push(o.map((v, i) => r2(v + d[i] * best)));
     if (target && target.type) { damageVehicle(target, W.body * VEHICLES[target.type].mul, s); continue; }
+    if (target && target.dog) { target.hp -= W.body; continue; }
     if (target) {
       const falloff = W.pellets > 1 ? Math.max(0.35, 1 - best / W.range) : 1;
       const e = dmg.get(target) || { amount: 0, head: false };
-      e.amount += (head ? W.head : W.body) * falloff;
+      e.amount += (head ? W.head * (target.kit.helmet ? HELMET.head : 1) : W.body) * falloff;
       e.head = e.head || head;
       dmg.set(target, e);
     }
@@ -440,7 +588,7 @@ function botThink(b, dt, now) {
       for (let i = 0; i < W.pellets; i++) {
         dirs.push(aimDir(b.yaw + (Math.random() - 0.5) * spread * 2, b.pitch + (Math.random() - 0.5) * spread * 2));
       }
-      fire(b, dirs, b.w);
+      useWeapon(b, dirs, b.w);
       b.aimErr += W.kick * 0.8; // Rückstoß
       b.burst = (b.burst || 0) + 1;
       if (b.burst >= (W.auto ? 4 + Math.floor(Math.random() * 4) : 3)) { b.burst = 0; b.pauseUntil = now + 400 + Math.random() * 600; }
@@ -485,7 +633,8 @@ wss.on('connection', (ws) => {
       players.set(me.id, me);
       updateBotKit();
       if (fresh) for (const b of players.values()) if (b.bot) spawn(b, false);
-      send(ws, { t: 'welcome', id: me.id, players: [...players.values()].map(pub), score, map: mapIndex, loot: lootState(), bots: teamBots, left: roundEnd - Date.now(), vehicles: vehicles.map(vpub) });
+      send(ws, { t: 'welcome', id: me.id, players: [...players.values()].map(pub), score, map: mapIndex, loot: lootState(), bots: teamBots, left: roundEnd - Date.now(), vehicles: vehicles.map(vpub),
+        mines: mines.map((x) => ({ id: x.id, team: x.team, p: [r2(x.x), r2(x.y), r2(x.z)] })) });
       broadcast({ t: 'join', player: pub(me) }, ws);
       if (m.bots === false && teamBots[team]) { teamBots[team] = false; syncBots(); broadcast({ t: 'bots', team, on: false, by: me.id }); }
       else lobby();
@@ -558,7 +707,15 @@ wss.on('connection', (ws) => {
       }
       me.lastShot = now;
       me.w = m.w;
-      fire(me, dirs, m.w);
+      useWeapon(me, dirs, m.w);
+      return;
+    }
+
+    if (m.t === 'equip' && typeof m.k === 'string' && EQUIP[m.k]) {
+      const d = unit(m.d), now = Date.now();
+      if (!d || !me.alive || me.veh !== null || roundOver || !me.kit.equip.includes(m.k) || now < (me.cd[m.k] || 0)) return;
+      me.cd[m.k] = now + EQUIP[m.k].cd - 150;
+      useEquip(me, m.k, d);
       return;
     }
 
@@ -607,6 +764,8 @@ setInterval(() => {
     const dark = !!MAPS[mapIndex].theme.dark;
     for (const p of players.values()) if (p.bot) { botThink(p, dt, now); p.light = dark; }
     checkLoot(now);
+    updateEquip(dt, now);
+    if (MAPS[mapIndex].bomber && now >= nextRaid) { nextRaid = now + BOMBER.every; raid(); }
   }
   for (const p of players.values()) { // Tempo für das Zielen der Bots
     p.spd = Math.hypot(p.x - (p.lx ?? p.x), p.z - (p.lz ?? p.z)) / Math.max(dt, 0.01);
@@ -616,6 +775,7 @@ setInterval(() => {
     t: 'snap',
     p: [...players.values()].map((p) => [p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), p.w, (p.crouch ? 1 : 0) | (p.light ? 2 : 0)]),
     v: vehicles.map((v) => [v.id, r2(v.x), r2(v.y), r2(v.z), r2(v.yaw), r2(v.tyaw), r2(v.tpitch)]),
+    d: dogs.map((g) => [g.id, r2(g.x), r2(g.y), r2(g.z), r2(g.yaw), g.team === 'red' ? 0 : 1]),
   });
 }, 50);
 

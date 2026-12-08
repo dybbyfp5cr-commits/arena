@@ -50,7 +50,27 @@ export const WEAPONS = [
   { name: 'Sturmgewehr', price: 400, interval: 110, mag: 45, reload: 2000, body: 22, head: 55, spread: 0.014, pellets: 1, auto: true, range: 120, ads: 1.35, kick: 0.008 },
   { name: 'Scharfschütze', price: 600, interval: 1300, mag: 8, reload: 2800, body: 85, head: 150, spread: 0.05, scopedSpread: 0.0015, pellets: 1, auto: false, range: 200, ads: 3.5, scope: true, kick: 0.045 },
   { name: 'Panzer-MG', price: 0, vehicle: true, interval: 90, mag: 100, reload: 5000, body: 16, head: 30, spread: 0.02, pellets: 1, auto: true, range: 120, ads: 1, kick: 0 },
+  // Raketenwerfer: 1 Rakete, 5 s Nachladen, Explosion mit Flächenschaden
+  { name: 'Raketenwerfer', price: 800, interval: 600, mag: 1, reload: 5000, body: 0, head: 0, spread: 0.004, pellets: 1, auto: false, range: 150, ads: 1.4, kick: 0.06,
+    rocket: { radius: 4, dmg: 160, vdamage: 400, speed: 55 } },
+  // Flammenwerfer: kurze Reichweite, Tank reicht 5 s, dann 5 s nachfüllen
+  { name: 'Flammenwerfer', price: 700, interval: 90, mag: 55, reload: 5000, body: 4, head: 4, spread: 0.07, pellets: 3, auto: true, range: 10, ads: 1.05, kick: 0.002, flame: true },
+  // Messer: immer dabei (Taste 3), Nahkampf
+  { name: 'Messer', price: 0, interval: 550, mag: 1, reload: 0, body: 55, head: 100, spread: 0, pellets: 1, auto: false, range: 2.3, ads: 1, kick: 0, melee: true },
 ];
+export const KNIFE = 8;
+export const HELMET = { name: 'Schutzhelm (−50 % Kopfschaden)', price: 300, head: 0.5 };
+// Ausrüstung: einmal kaufen, dann beliebig oft mit 5 s Abklingzeit
+export const EQUIP = {
+  frag: { name: 'Handgranate', key: 'T', price: 300, cd: 5000, radius: 6, dmg: 120 },
+  gas: { name: 'Giftgasgranate', key: 'V', price: 350, cd: 5000, radius: 5, dps: 14, time: 9000 },
+  mine: { name: 'Tretmine', key: 'X', price: 300, cd: 5000, radius: 4, dmg: 150, max: 3 },
+  dog: { name: 'Kampfhund', key: 'N', price: 500, cd: 5000, hp: 60, speed: 8.5, life: 20000, bite: 25, max: 2 },
+};
+// Bomber-Map: jede Minute ein Überflug mit Bombenteppich (Dächer schützen)
+export const BOMBER = { every: 60000, warn: 5000, fly: 5000, bombs: 9, radius: 7, dmg: 220, height: 45 };
+// Namen für den Kill-Feed (Waffen-Index oder Ausrüstung)
+export const killName = (w) => WEAPONS[w]?.name ?? EQUIP[w]?.name ?? (w === 'bomb' ? 'Luftangriff' : '?');
 
 // ---------- Bausteine ----------
 function rng(seed) {
@@ -348,7 +368,31 @@ function mountains() {
   };
 }
 
-export const MAPS = [baseplate(), jungle(), harbor(), city(), basement(), mountains()];
+// Flugfeld: offenes Gelände, Hangars und Bunker mit Dach als Schutz vor dem Bombenteppich
+function airfield() {
+  const bunker = (x, z, w, d, doors) => house(x, z, w, d, doors, { h: 2.4, c: 0x8c8a82, roof: 0x6e6c66, win: false });
+  const sand = 0xb8a27a, crate = 0x7a5c3a, plane = 0x6d7368;
+  const half = [
+    ...house(-24, -28, 14, 10, ['n', 's'], { h: 5, c: 0x8a8f94, roof: 0x5e646a, win: false }), // Hangar
+    ...bunker(18, -20, 6, 5, ['s', 'w']), ...bunker(-6, -12, 5, 4, ['e', 'w']), ...bunker(36, -6, 5, 5, ['w', 'n']),
+    ...house(30, -36, 5, 5, ['w'], { h: 3, c: 0xa8a49a, roof: 0x55595e }), // Tower
+    box(0, -22, 6, 0.8, 1.1, sand), box(-38, -14, 0.8, 6, 1.1, sand), box(10, -6, 5, 0.8, 1.1, sand), box(-18, -6, 0.8, 5, 1.1, sand),
+    box(-12, -40, 1.4, 1.4, 1.4, crate), box(-10.4, -40, 1.4, 1.4, 1.4, crate), box(-11.2, -40, 1.4, 1.4, 1.4, crate, 1.4),
+    box(26, -10, 1.4, 1.4, 1.4, crate), box(-30, -4, 1.4, 1.4, 1.4, crate),
+    box(4, -34, 2.2, 10, 2, plane), box(4, -33, 12, 2, 0.3, plane, 1.2), box(4, -29.2, 4, 1, 0.3, plane, 1.8), // Flugzeugwrack
+  ];
+  return {
+    name: 'Flugfeld', size: 110, bomber: true,
+    theme: { sky: 0xc9d6e0, fog: [70, 210], ground: 0xa39f8a, grid: 0, sun: 1.6, hemi: 1.2 },
+    view: [0, 20, 62, 0, -0.35],
+    boxes: [...border(110, 5, 0x8a8478), ...mirror([...half, ...basecamp(46)])],
+    deco: [],
+    spawns: spawnsAt(46),
+    loot: mirrorLoot([[-24, -28, 'armor'], [18, -20, 'health'], [-6, -12, 'ammo'], [30, -36, 'flash'], [0, -4, 'health']]),
+  };
+}
+
+export const MAPS = [baseplate(), jungle(), harbor(), city(), basement(), mountains(), airfield()];
 let BOXES = MAPS[0].boxes;
 export let MAP = MAPS[0];
 export function setMap(i) { MAP = MAPS[i]; BOXES = MAP.boxes; }

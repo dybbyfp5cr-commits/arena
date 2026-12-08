@@ -1,6 +1,6 @@
 import {
   MAPS, setMap, PLAYER, WEAPONS, FLASH, ECHO, LOOT_TYPES, RESPAWN_MS,
-  COINS, CARRIERS, SHOP, DIFFICULTY, ROUND_MIN, SHIELD, VEHICLES, ROCKET, MG, terrain,
+  COINS, CARRIERS, SHOP, DIFFICULTY, ROUND_MIN, SHIELD, VEHICLES, ROCKET, MG, terrain, KNIFE, HELMET, EQUIP, BOMBER, killName,
   wallDist, rayPlayer, blocked, groundAt, tryMove, simulateNade, flashStrength,
 } from './shared.js';
 
@@ -8,7 +8,7 @@ import {
 const PROFILE_KEY = 'arenaProfile';
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(PROFILE_KEY) || '{}'); } catch { /* neu */ }
-const prof = Object.assign({ coins: COINS.start, weapons: [0], carriers: [0], medkits: 0, flashUp: 0, primary: -1, carrier: 0, shield: false, useShield: false }, saved);
+const prof = Object.assign({ coins: COINS.start, weapons: [0], carriers: [0], medkits: 0, flashUp: 0, primary: -1, carrier: 0, shield: false, useShield: false, equip: [], helmet: false }, saved);
 const saveProf = () => localStorage.setItem(PROFILE_KEY, JSON.stringify(prof));
 const fmtTime = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
@@ -395,6 +395,14 @@ fpModels.push(...[
 ]);
 // alte Reihenfolge war Sturmgewehr, Schrotflinte, Scharfschütze → umsortieren
 [fpModels[2], fpModels[3]] = [fpModels[3], fpModels[2]];
+fpModels.push(
+  fpGun([], 0), // Panzer-MG (kein eigenes Modell)
+  fpGun([[0.11, 0.11, 0.8, 0, 0.02, -0.1], [0.13, 0.13, 0.08, 0, 0.02, -0.5, 'accent'], [0.04, 0.1, 0.05, 0, -0.08, 0.02], [0.05, 0.06, 0.12, 0.07, 0.06, -0.05, 'accent'],
+    [0.08, 0.08, 0.18, 0, 0.02, -0.55, 'wood', 'mag'], [0.03, 0.03, 0.03, 0.06, -0.01, -0.3, 'lamp', 'lens']], -0.62), // Raketenwerfer
+  fpGun([[0.06, 0.06, 0.45, 0, 0, -0.05], [0.09, 0.2, 0.09, 0, -0.06, 0.12, 'accent', 'mag'], [0.04, 0.1, 0.05, 0, -0.08, 0.02], [0.03, 0.03, 0.12, 0, 0.01, -0.32],
+    [0.03, 0.03, 0.03, 0.04, -0.03, -0.25, 'lamp', 'lens']], -0.4), // Flammenwerfer
+  fpGun([[0.012, 0.035, 0.22, 0, 0, -0.08, 'accent'], [0.03, 0.04, 0.11, 0, -0.005, 0.08, 'wood'], [0.06, 0.012, 0.02, 0, 0, 0.02], [0.01, 0.01, 0.01, 0, 0, 0.1, 'lamp', 'lens']], -0.2), // Messer
+);
 const muzzleFlash = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(10, 7, 2.5) }));
 muzzleFlash.visible = false;
 viewModel.add(muzzleFlash);
@@ -409,6 +417,7 @@ const AV_GEO = {
   shadow: new THREE.CircleGeometry(0.45, 16).rotateX(-Math.PI / 2),
   cone: new THREE.ConeGeometry(3.4, 15, 16, 1, true).rotateX(Math.PI / 2).translate(0, 0, -7.5),
   shield: new THREE.BoxGeometry(0.85, 1.45, 0.08),
+  helmet: new THREE.BoxGeometry(0.46, 0.16, 0.48),
 };
 const AV_MAT = {
   red: new THREE.MeshStandardMaterial({ color: TEAM_COLOR.red }),
@@ -416,10 +425,11 @@ const AV_MAT = {
   dark: new THREE.MeshStandardMaterial({ color: 0x2b2d33 }),
   skin: new THREE.MeshStandardMaterial({ color: 0xf0c8a0 }),
   shield: new THREE.MeshStandardMaterial({ color: 0x3a3f46, metalness: 0.7, roughness: 0.35 }),
+  helmet: new THREE.MeshStandardMaterial({ color: 0x4d5236, roughness: 0.8 }),
   shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false }),
   cone: new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, opacity: 0.06, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
 };
-const GUN_LEN = [0.35, 0.5, 0.5, 0.6, 0.85, 0.6];
+const GUN_LEN = [0.35, 0.5, 0.5, 0.6, 0.85, 0.6, 1.0, 0.7, 0.25];
 // Echo: Umrisse liegen auf Ebene 1 und werden nur im Echo-Durchgang gezeichnet (durch Wände sichtbar)
 const OUTLINE = {
   enemy: new THREE.MeshBasicMaterial({ color: 0xff2020, side: THREE.BackSide, depthTest: false, depthWrite: false, fog: false }),
@@ -467,6 +477,7 @@ function makeAvatar(p) {
   part(AV_GEO.torso, AV_MAT[p.team], 0, 1.2, 0);
   part(AV_GEO.head, AV_MAT.skin, 0, 1.65, 0);
   part(AV_GEO.visor, AV_MAT.dark, 0, 1.7, -0.21);
+  if (p.hm) part(AV_GEO.helmet, AV_MAT.helmet, 0, 1.86, 0.02);
   const gun = part(AV_GEO.gun, AV_MAT.dark, 0.3, 1.3, -0.05);
   gun.scale.z = GUN_LEN[p.w || 0] ?? 0.6;
   if (p.sh) part(AV_GEO.shield, AV_MAT.shield, 0, 1.05, -0.5);
@@ -606,8 +617,9 @@ function toast(text) {
 
 const NADE_GEO = new THREE.CylinderGeometry(0.06, 0.06, 0.16, 8);
 const NADE_MAT = new THREE.MeshStandardMaterial({ color: 0x3f4a3a });
-function spawnNade(o, v) {
-  const mesh = new THREE.Mesh(NADE_GEO, NADE_MAT);
+const NADE_KIND = { frag: new THREE.MeshStandardMaterial({ color: 0x2f3a2a }), gas: new THREE.MeshStandardMaterial({ color: 0x9bb83a }) };
+function spawnNade(o, v, k) {
+  const mesh = new THREE.Mesh(NADE_GEO, NADE_KIND[k] || NADE_MAT);
   scene.add(mesh);
   nades.push({ mesh, pts: simulateNade(o, v), t0: performance.now() });
 }
@@ -659,7 +671,7 @@ function renderEcho() {
 }
 
 // ---------- HUD ----------
-const nameOf = (id) => (id === myId ? me.name : others.get(id)?.p.name ?? '?');
+const nameOf = (id) => (id === myId ? me.name : id === 0 ? 'Luftangriff' : others.get(id)?.p.name ?? '?');
 const teamOf = (id) => (id === myId ? me.team : others.get(id)?.p.team ?? 'red');
 
 function buildWeaponUi() {
@@ -693,13 +705,14 @@ function updateHud() {
     const slot = $(`slot${n}`);
     if (!slot) return;
     slot.className = i === me.w ? 'slot active' : 'slot';
-    const ammo = me.reloading === i ? 'lädt …' : `${me.ammo[i]} / ${W.mag}`;
+    const ammo = W.melee ? '' : me.reloading === i ? 'lädt …' : `${me.ammo[i]} / ${W.mag}`;
     slot.replaceChildren();
     const k = document.createElement('b');
     k.textContent = n + 1;
     slot.append(k, document.createTextNode(` ${W.name}  ${ammo}`));
   });
-  $('slotFlash').textContent = `G  Blendgranate ×${me.flashes}   H  Medkit ×${me.medkits}`;
+  $('slotFlash').textContent = `G  Blendgranate ×${me.flashes}   H  Medkit ×${me.medkits}`
+    + (me.kit?.equip || []).map((k) => `   ${EQUIP[k].key}  ${EQUIP[k].name}`).join('');
   [...$('deathWeapons').children].forEach((b, n) => b.classList.toggle('active', me.slots[n] === me.w));
   $('crosshair').classList.toggle('wide', me.w === 2);
 }
@@ -721,6 +734,9 @@ function updateStatus(now) {
     const nv = nearVehicle();
     if (nv) extra = `<br><b>E</b> einsteigen: ${VEHICLES[nv.v.type].name}`;
   }
+  const now2 = performance.now();
+  const eq = (me.kit?.equip || []).map((k) => { const l = Math.ceil(((me.cd?.[k] || 0) - now2) / 1000); return `<b>${EQUIP[k].key}</b> ${EQUIP[k].name}: ${l > 0 ? l + ' s' : '<span class="ready">bereit</span>'}`; });
+  if (eq.length && !vo) extra += '<br>' + eq.join(' &nbsp; ');
   $('status').innerHTML = `<b>Q</b> Echo: ${echoTxt} &nbsp; <b>E</b> Lampe: ${me.light ? 'an' : 'aus'}<br>`
     + `<b>B</b> Bots im Team: ${me.team && teamBots[me.team] ? 'an' : 'aus'}${me.crouch ? ' &nbsp; <b>C</b> geduckt' : ''}${extra}`;
   $('goal').textContent = fmtTime(roundEndAt - now);
@@ -754,7 +770,7 @@ function coloredName(id) {
   return s;
 }
 function addFeed(killerId, victimId, head, w) {
-  addFeedNode(coloredName(killerId), document.createTextNode(`  [${WEAPONS[w]?.name ?? '?'}${head ? ' · Kopfschuss' : ''}]  `), coloredName(victimId));
+  addFeedNode(coloredName(killerId), document.createTextNode(`  [${killName(w)}${head ? ' · Kopfschuss' : ''}]  `), coloredName(victimId));
 }
 
 function renderBoard() {
@@ -832,6 +848,11 @@ function renderMenu() {
   });
   items.push([`${SHIELD.name} (−70 % von vorne)`, prof.shield ? '✓' : `🪙 ${SHIELD.price}`, false,
     () => buy(SHIELD.price, () => { prof.shield = true; prof.useShield = true; }), prof.shield || prof.coins < SHIELD.price]);
+  items.push([HELMET.name, prof.helmet ? '✓' : `🪙 ${HELMET.price}`, false, () => buy(HELMET.price, () => { prof.helmet = true; }), prof.helmet || prof.coins < HELMET.price]);
+  for (const [k, E] of Object.entries(EQUIP)) {
+    const own = prof.equip.includes(k);
+    items.push([`${E.name} (${E.key}, 5 s)`, own ? '✓' : `🪙 ${E.price}`, false, () => buy(E.price, () => { prof.equip.push(k); }), own || prof.coins < E.price]);
+  }
   for (const key of ['medkit', 'flashUp']) {
     const S = SHOP[key], have = key === 'medkit' ? prof.medkits : prof.flashUp, full = have >= S.max;
     items.push([`${S.name} (${have}/${S.max})`, full ? '✓' : `🪙 ${S.price}`, false,
@@ -845,6 +866,7 @@ function backToMenu() {
   for (const id of [...others.keys()]) removeOther(id);
   buildLoot([]);
   buildVehicles([]);
+  clearExtras();
   myVeh = null;
   joined = alive = false;
   myId = null;
@@ -1238,6 +1260,154 @@ function updateVehicles(dt, now) {
     if (b.t >= 0.5) { scene.remove(b.m); b.m.material.dispose(); booms.splice(i, 1); }
   }
 }
+// ---------- Ausrüstung: Granaten, Minen, Hunde, Gas, Luftangriff ----------
+function useEquip(k) {
+  const E = EQUIP[k], now = performance.now();
+  if (!alive || myVeh !== null) return;
+  if (!me.kit?.equip?.includes(k)) { toast(`${E.name}: im Shop kaufen`); return; }
+  if (now < (me.cd[k] || 0)) { toast(`${E.name} in ${Math.ceil((me.cd[k] - now) / 1000)} s`); return; }
+  me.cd[k] = now + E.cd;
+  const d = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  send({ t: 'equip', k, d: [d.x, d.y, d.z] });
+  click();
+  updateHud();
+}
+const FLAME_COL = [new THREE.Color(5, 2, 0.4), new THREE.Color(3, 0.9, 0.15)];
+function flameAlong(a, b) {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), n = Math.min(5, Math.ceil(len / 2));
+  for (let i = 1; i <= n; i++) {
+    const k = (i / n) * 0.95;
+    puff([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k], 1, 0.3 + k * 0.9, FLAME_COL[i % 2], 0.3, 0.8);
+  }
+}
+const mineMeshes = new Map(), dogMeshes = new Map(), bombsFalling = [];
+let gasFx = [], raidFx = null;
+const MINE_GEO = new THREE.CylinderGeometry(0.22, 0.25, 0.08, 14);
+const MINE_MAT = new THREE.MeshStandardMaterial({ color: 0x4a4d3a, roughness: 0.8 });
+const LED_GEO = new THREE.SphereGeometry(0.035, 6, 4);
+const LED_MAT = { red: new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 0.3, 0.2) }), blue: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 0.8, 4) }) };
+function addMine(m) {
+  const g = new THREE.Mesh(MINE_GEO, MINE_MAT);
+  g.position.set(m.p[0], m.p[1] + 0.04, m.p[2]);
+  const led = new THREE.Mesh(LED_GEO, LED_MAT[m.team]);
+  led.position.y = 0.05;
+  g.add(led);
+  g.userData.team = m.team;
+  scene.add(g);
+  mineMeshes.set(m.id, g);
+}
+const DOG_MAT = new THREE.MeshStandardMaterial({ color: 0x6b4a2b, roughness: 0.9 });
+const DOG_DARK = new THREE.MeshStandardMaterial({ color: 0x2a2018, roughness: 0.9 });
+function makeDog(team) {
+  const root = new THREE.Group();
+  boxMesh(0.32, 0.32, 0.8, DOG_MAT, 0, 0.62, 0, root);
+  const head = boxMesh(0.26, 0.26, 0.3, DOG_MAT, 0, 0.84, -0.5, root);
+  boxMesh(0.14, 0.12, 0.2, DOG_DARK, 0, -0.05, -0.2, head); // Schnauze
+  boxMesh(0.06, 0.13, 0.06, DOG_DARK, -0.09, 0.18, 0.05, head); // Ohren
+  boxMesh(0.06, 0.13, 0.06, DOG_DARK, 0.09, 0.18, 0.05, head);
+  boxMesh(0.3, 0.07, 0.07, AV_MAT[team], 0, 0.74, -0.36, root); // Halsband in Teamfarbe
+  const tail = boxMesh(0.06, 0.06, 0.35, DOG_MAT, 0, 0.78, 0.52, root);
+  tail.rotation.x = -0.6;
+  const legs = [];
+  for (const [x, z] of [[-0.11, -0.3], [0.11, -0.3], [-0.11, 0.3], [0.11, 0.3]]) {
+    const l = new THREE.Group();
+    l.position.set(x, 0.5, z);
+    boxMesh(0.08, 0.5, 0.08, DOG_MAT, 0, -0.25, 0, l);
+    root.add(l);
+    legs.push(l);
+  }
+  root.userData = { legs, tail, phase: 0 };
+  return root;
+}
+function syncDogs(list) {
+  const seen = new Set();
+  for (const [id, x, y, z, yaw, t] of list) {
+    seen.add(id);
+    let o = dogMeshes.get(id);
+    if (!o) {
+      const mesh = makeDog(t ? 'blue' : 'red');
+      mesh.position.set(x, y, z);
+      scene.add(mesh);
+      o = { mesh };
+      dogMeshes.set(id, o);
+      if (Math.hypot(x - me.x, z - me.z) < 40) { tone(420, 0.06, 0.1); setTimeout(() => tone(360, 0.06, 0.12), 160); } // Bellen
+    }
+    Object.assign(o, { tx: x, ty: y, tz: z, tyaw: yaw });
+  }
+  for (const [id, o] of dogMeshes) if (!seen.has(id)) { scene.remove(o.mesh); dogMeshes.delete(id); }
+}
+// Bomber: Nase zeigt nach +z (lookAt)
+const PLANE_MAT = new THREE.MeshStandardMaterial({ color: 0x4a5048, roughness: 0.6, metalness: 0.3 });
+const PLANE = new THREE.Group();
+cyl(1.1, 16, PLANE_MAT, 0, 0, 0, PLANE, 'z', 12, 0.6);
+boxMesh(24, 0.35, 3.2, PLANE_MAT, 0, 0, 1, PLANE); // Flügel
+boxMesh(8, 0.3, 1.8, PLANE_MAT, 0, 0.4, -6.8, PLANE); // Höhenleitwerk
+boxMesh(0.3, 3, 2, PLANE_MAT, 0, 1.6, -6.8, PLANE); // Seitenleitwerk
+for (const x of [-7.5, -3.8, 3.8, 7.5]) cyl(0.5, 2.4, VEH_MAT.dark, x, -0.3, 1.6, PLANE, 'z', 10);
+PLANE.visible = false;
+scene.add(PLANE);
+const BOMB_GEO = new THREE.CylinderGeometry(0.2, 0.2, 0.9, 8);
+function startRaid(m) {
+  const a = new THREE.Vector3(m.a[0], BOMBER.height, m.a[1]), b = new THREE.Vector3(m.b[0], BOMBER.height, m.b[1]);
+  raidFx = { a, b, t0: performance.now() + m.warn, fly: m.fly, dropped: 0, roar: false };
+  PLANE.position.copy(a);
+  PLANE.lookAt(b);
+  toast('⚠ LUFTANGRIFF – ab unter ein Dach!');
+  for (let i = 0; i < 3; i++) setTimeout(() => { tone(600, 0.07, 0.6); setTimeout(() => tone(900, 0.07, 0.6), 600); }, i * 1300);
+}
+function clearExtras() {
+  for (const g of mineMeshes.values()) scene.remove(g);
+  for (const o of dogMeshes.values()) scene.remove(o.mesh);
+  for (const f of bombsFalling) scene.remove(f.m);
+  mineMeshes.clear();
+  dogMeshes.clear();
+  bombsFalling.length = 0;
+  gasFx = [];
+  raidFx = null;
+  PLANE.visible = false;
+}
+function updateExtras(dt, now) {
+  const k = 1 - Math.exp(-12 * dt);
+  for (const o of dogMeshes.values()) {
+    const m = o.mesh, ud = m.userData;
+    const moved = Math.hypot(o.tx - m.position.x, o.tz - m.position.z);
+    m.position.x += (o.tx - m.position.x) * k;
+    m.position.y += (o.ty - m.position.y) * k;
+    m.position.z += (o.tz - m.position.z) * k;
+    m.rotation.y += angleDiff(o.tyaw, m.rotation.y) * k;
+    ud.phase += Math.min(moved, 0.6) * dt * 60;
+    ud.legs.forEach((l, i) => { l.rotation.x = Math.sin(ud.phase + (i % 2 ? Math.PI : 0) + (i > 1 ? Math.PI / 2 : 0)) * Math.min(0.8, moved * 3); });
+    ud.tail.rotation.y = Math.sin(now / 90) * 0.5;
+  }
+  for (const g of mineMeshes.values()) g.visible = g.userData.team === me.team || Math.hypot(g.position.x - me.x, g.position.z - me.z) < 7;
+  gasFx = gasFx.filter((c) => now < c.until);
+  for (const c of gasFx) {
+    if (now < c.next) continue;
+    c.next = now + 120;
+    puff([c.p[0] + (Math.random() - 0.5) * 7, c.p[1] - 0.4 + Math.random(), c.p[2] + (Math.random() - 0.5) * 7], 1, 2.6, 0x9fc040, 1.8, 0.25);
+  }
+  if (raidFx) {
+    const t = (now - raidFx.t0) / raidFx.fly;
+    PLANE.visible = t > -0.8 && t < 1.8;
+    PLANE.position.lerpVectors(raidFx.a, raidFx.b, t);
+    if (t > -0.6 && !raidFx.roar) { raidFx.roar = true; noiseHit(0.7, 0.12, 350); }
+    while (raidFx.dropped < BOMBER.bombs && t >= (raidFx.dropped + 0.5) / BOMBER.bombs) {
+      raidFx.dropped++;
+      const m = new THREE.Mesh(BOMB_GEO, VEH_MAT.dark);
+      m.position.copy(PLANE.position);
+      scene.add(m);
+      bombsFalling.push({ m, t: 0, y0: PLANE.position.y, g: groundAt(PLANE.position.x, PLANE.position.z, 60) });
+    }
+    if (t > 1.8) { raidFx = null; PLANE.visible = false; }
+  }
+  for (let i = bombsFalling.length - 1; i >= 0; i--) {
+    const f = bombsFalling[i];
+    f.t += dt / 0.9;
+    f.m.position.y = f.y0 - (f.y0 - f.g) * Math.min(1, f.t * f.t);
+    if (f.t >= 1) { scene.remove(f.m); bombsFalling.splice(i, 1); }
+  }
+}
+
 // Zielpunkt = was in der Bildmitte liegt (3rd-Person-Kamera)
 function vehFire(kind, now) {
   const o = vehs.get(myVeh);
@@ -1299,6 +1469,8 @@ function onMessage(ev) {
       buildWorld(m.map);
       buildLoot(m.loot);
       buildVehicles(m.vehicles || []);
+      clearExtras();
+      for (const x of m.mines || []) addMine(x);
       myVeh = null;
       Object.assign(score, m.score);
       Object.assign(teamBots, m.bots);
@@ -1328,6 +1500,7 @@ function onMessage(ev) {
         const o = vehs.get(id);
         if (o && id !== myVeh) Object.assign(o, { tx: x, ty: y, tz: z, tyaw: yaw, ttyaw: ty, ttp: tp });
       }
+      syncDogs(m.d || []);
       break;
     case 'enter': {
       const o = vehs.get(m.v);
@@ -1380,7 +1553,7 @@ function onMessage(ev) {
       mesh.position.copy(a);
       mesh.lookAt(b);
       scene.add(mesh);
-      rockets.push({ mesh, a, b, t0: performance.now(), dur: Math.max(30, (a.distanceTo(b) / ROCKET.speed) * 1000) });
+      rockets.push({ mesh, a, b, t0: performance.now(), dur: Math.max(30, (a.distanceTo(b) / (m.sp || ROCKET.speed)) * 1000) });
       if (m.id !== myId) noiseHit(0.5 * Math.max(0.05, 1 - Math.hypot(m.o[0] - me.x, m.o[2] - me.z) / 90), 0.45, 2500);
       break;
     }
@@ -1391,6 +1564,9 @@ function onMessage(ev) {
     case 'shot': {
       const a = new THREE.Vector3(...m.o);
       a.y -= 0.3;
+      const SW = WEAPONS[m.w];
+      if (SW?.melee) { noiseHit(0.15, 2.5, 1500); break; }
+      if (SW?.flame) { for (const e of m.e) flameAlong([m.o[0], m.o[1] - 0.3, m.o[2]], e); noiseHit(0.12, 0.5, 900); break; }
       for (const e of m.e) {
         tracer(a, new THREE.Vector3(...e));
         if (Math.hypot(e[0] - me.x, e[2] - me.z) < 50) puff(e, 1, 0.35, 0xb8b0a0, 0.6, 0.3); // Einschlag-Staub
@@ -1416,7 +1592,7 @@ function onMessage(ev) {
         deathT = 0;
         killerId = m.killer;
         respawnAt = performance.now() + RESPAWN_MS;
-        $('deathBy').textContent = `von ${nameOf(m.killer)} · ${WEAPONS[m.w]?.name ?? ''}${m.head ? ' · Kopfschuss' : ''}`;
+        $('deathBy').textContent = `von ${nameOf(m.killer)} · ${killName(m.w)}${m.head ? ' · Kopfschuss' : ''}`;
         $('deathStats').textContent = `Deine Runde: ${me.kills} Kills · ${me.deaths} Tode`;
       } else {
         const o = others.get(m.victim);
@@ -1430,7 +1606,21 @@ function onMessage(ev) {
       else if (others.get(m.id)) placeOther(others.get(m.id), m);
       break;
     case 'nade':
-      spawnNade(m.o, m.v);
+      spawnNade(m.o, m.v, m.k);
+      break;
+    case 'gas':
+      gasFx.push({ p: m.p, until: performance.now() + m.time, next: 0 });
+      break;
+    case 'mine':
+      addMine(m);
+      break;
+    case 'mineGone': {
+      const mm = mineMeshes.get(m.id);
+      if (mm) { scene.remove(mm); mineMeshes.delete(m.id); }
+      break;
+    }
+    case 'raid':
+      startRaid(m);
       break;
     case 'bang':
       onBang(m.p);
@@ -1491,8 +1681,9 @@ function join(team) {
   localStorage.setItem('arenaName', me.name);
   $('name').blur();
   const shield = prof.shield && prof.useShield;
-  me.kit = { primary: shield ? -1 : prof.primary, carrier: prof.carrier, medkits: prof.medkits, flashUp: prof.flashUp, shield };
-  me.slots = me.kit.primary > 0 ? [me.kit.primary, 0] : [0];
+  me.kit = { primary: shield ? -1 : prof.primary, carrier: prof.carrier, medkits: prof.medkits, flashUp: prof.flashUp, shield, helmet: prof.helmet, equip: prof.equip };
+  me.slots = me.kit.primary > 0 ? [me.kit.primary, 0, KNIFE] : [0, KNIFE];
+  me.cd = {};
   me.w = me.slots[0];
   buildWeaponUi();
   send({ t: 'join', name: me.name, team, bots: $('botsOwn').checked, ...me.kit });
@@ -1536,7 +1727,7 @@ function reload() {
 function shoot(moving) {
   const W = WEAPONS[me.w];
   me.lastShot = performance.now();
-  me.ammo[me.w]--;
+  if (!W.melee) me.ammo[me.w]--;
   const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
   let spread = W.spread;
   if (W.scope) spread = adsT > 0.9 ? W.scopedSpread : W.spread;
@@ -1559,6 +1750,7 @@ function shoot(moving) {
   const scoped = W.scope && adsT > 0.9;
   const start = scoped ? new THREE.Vector3(o[0], o[1] - 0.2, o[2]) : fpModels[me.w].userData.tip.getWorldPosition(new THREE.Vector3());
   for (const dir of dirs) {
+    if (W.melee || W.rocket) break; // Messer: kein Leuchtspur; Rakete kommt vom Server
     const d = [dir.x, dir.y, dir.z];
     let t = wallDist(o, d, W.range);
     for (const ot of others.values()) {
@@ -1568,18 +1760,21 @@ function shoot(moving) {
       }
     }
     const end = new THREE.Vector3(...o).addScaledVector(dir, t);
+    if (W.flame) { flameAlong([start.x, start.y, start.z], [end.x, end.y, end.z]); continue; }
     tracer(start, end);
     if (t < W.range - 0.5) puff([end.x, end.y, end.z], 1, 0.35, 0xb8b0a0, 0.6, 0.3);
   }
 
   muzzleFlash.position.copy(fpModels[me.w].userData.tip.position);
-  muzzleFlash.visible = true;
+  muzzleFlash.visible = !W.melee;
   setTimeout(() => { muzzleFlash.visible = false; }, 40);
-  kickZ += [0.05, 0.03, 0.09, 0.04, 0.12][me.w];
+  kickZ += [0.05, 0.03, 0.09, 0.04, 0.12, 0, 0.15, 0.01, -0.25][me.w] ?? 0.05;
   const recoil = W.kick * (adsT > 0.5 ? 0.6 : 1) * (me.crouch ? 0.7 : 1);
   me.pitch = Math.min(1.5, me.pitch + recoil);
   me.yaw += (Math.random() - 0.5) * recoil * 0.6;
-  bang(0.3, me.w);
+  if (W.melee) noiseHit(0.15, 2.5, 1500);
+  else if (W.flame) noiseHit(0.12, 0.5, 900);
+  else bang(W.rocket ? 0.6 : 0.3, W.rocket ? 4 : me.w);
   if (me.ammo[me.w] <= 0) reload();
   updateHud();
 }
@@ -1616,6 +1811,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyR') reload();
   if (e.code === 'KeyH' && alive && me.medkits > 0 && me.hp < PLAYER.hp) send({ t: 'heal' });
   if (e.code === 'KeyG') throwFlash();
+  for (const [k, E] of Object.entries(EQUIP)) if (e.code === 'Key' + E.key) useEquip(k);
   if (e.code === 'KeyQ') echo();
   if (e.code === 'KeyJ' || e.code === 'KeyF') fireQueued = true;
   if (e.code === 'KeyB') send({ t: 'bots', on: !teamBots[me.team] });
@@ -1791,7 +1987,7 @@ function updateViewModel(dt, now, mv) {
     mag.position.copy(mag.userData.base);
     mag.visible = true;
   }
-  model.userData.lens.material = me.light ? VM_MAT.lamp : VM_MAT.accent;
+  if (model.userData.lens) model.userData.lens.material = me.light ? VM_MAT.lamp : VM_MAT.accent;
 
   const base = HIP.clone().lerp(ADS_POS, adsT);
   viewModel.position.set(
@@ -1929,6 +2125,7 @@ renderer.setAnimationLoop(() => {
   }
   updateOthers(dt, now);
   updateVehicles(dt, now);
+  updateExtras(dt, now);
   updateEffects(dt, now);
   updatePuffs(dt);
   if (joined && now < echoUntil) renderEcho();
