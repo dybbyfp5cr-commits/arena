@@ -51,26 +51,30 @@ export const WEAPONS = [
   { name: 'Scharfschütze', price: 600, interval: 1300, mag: 8, reload: 2800, body: 85, head: 150, spread: 0.05, scopedSpread: 0.0015, pellets: 1, auto: false, range: 200, ads: 3.5, scope: true, kick: 0.045 },
   { name: 'Panzer-MG', price: 0, vehicle: true, interval: 90, mag: 100, reload: 5000, body: 16, head: 30, spread: 0.02, pellets: 1, auto: true, range: 120, ads: 1, kick: 0 },
   // Raketenwerfer: 1 Rakete, 5 s Nachladen, Explosion mit Flächenschaden
-  { name: 'Raketenwerfer', price: 800, interval: 600, mag: 1, reload: 5000, body: 0, head: 0, spread: 0.004, pellets: 1, auto: false, range: 150, ads: 1.4, kick: 0.06,
+  { name: 'Raketenwerfer', price: 450, interval: 600, mag: 1, reload: 5000, body: 0, head: 0, spread: 0.004, pellets: 1, auto: false, range: 150, ads: 1.4, kick: 0.06,
     rocket: { radius: 4, dmg: 160, vdamage: 400, speed: 55 } },
   // Flammenwerfer: kurze Reichweite, Tank reicht 5 s, dann 5 s nachfüllen
-  { name: 'Flammenwerfer', price: 700, interval: 90, mag: 55, reload: 5000, body: 4, head: 4, spread: 0.07, pellets: 3, auto: true, range: 10, ads: 1.05, kick: 0.002, flame: true },
+  { name: 'Flammenwerfer', price: 400, interval: 90, mag: 55, reload: 5000, body: 4, head: 4, spread: 0.07, pellets: 3, auto: true, range: 10, ads: 1.05, kick: 0.002, flame: true },
   // Messer: immer dabei (Taste 3), Nahkampf
   { name: 'Messer', price: 0, interval: 550, mag: 1, reload: 0, body: 55, head: 100, spread: 0, pellets: 1, auto: false, range: 2.3, ads: 1, kick: 0, melee: true },
 ];
 export const KNIFE = 8;
-export const HELMET = { name: 'Schutzhelm (−50 % Kopfschaden)', price: 300, head: 0.5 };
+export const HELMET = { name: 'Schutzhelm (−50 % Kopfschaden)', price: 150, head: 0.5 };
+// Ei: wirft Schleim aufs Display, 15 % Chance auf ein böses Huhn, das jeden angreift
+export const EGG = { name: 'Ei', key: 'I', price: 5, max: 20, chicken: 0.15, hp: 30, speed: 6, bite: 8, life: 25000 };
 // Ausrüstung: einmal kaufen, dann beliebig oft mit 5 s Abklingzeit
 export const EQUIP = {
-  frag: { name: 'Handgranate', key: 'T', price: 300, cd: 5000, radius: 6, dmg: 120 },
-  gas: { name: 'Giftgasgranate', key: 'V', price: 350, cd: 5000, radius: 5, dps: 14, time: 9000 },
-  mine: { name: 'Tretmine', key: 'X', price: 300, cd: 5000, radius: 4, dmg: 150, max: 3 },
-  dog: { name: 'Kampfhund', key: 'N', price: 500, cd: 5000, hp: 60, speed: 8.5, life: 20000, bite: 25, max: 2 },
+  frag: { name: 'Handgranate', key: 'T', price: 150, cd: 5000, radius: 6, dmg: 120 },
+  gas: { name: 'Giftgasgranate', key: 'V', price: 175, cd: 5000, radius: 5, dps: 14, time: 9000 },
+  mine: { name: 'Tretmine', key: 'X', price: 150, cd: 5000, radius: 4, dmg: 150, max: 3 },
+  dog: { name: 'Kampfhund', key: 'N', price: 250, cd: 5000, hp: 60, speed: 8.5, life: 20000, bite: 25, max: 2 },
+  // Taser: betäubt 1 s (umfallen, einfrieren), lange Abklingzeit
+  taser: { name: 'Taser', key: 'U', price: 50, cd: 40000, range: 14, stun: 1000 },
 };
 // Bomber-Map: jede Minute ein Überflug mit Bombenteppich (Dächer schützen)
 export const BOMBER = { every: 60000, warn: 5000, fly: 5000, bombs: 9, radius: 7, dmg: 220, height: 45 };
 // Namen für den Kill-Feed (Waffen-Index oder Ausrüstung)
-export const killName = (w) => WEAPONS[w]?.name ?? EQUIP[w]?.name ?? (w === 'bomb' ? 'Luftangriff' : '?');
+export const killName = (w) => WEAPONS[w]?.name ?? EQUIP[w]?.name ?? ({ bomb: 'Luftangriff', chicken: 'Böses Huhn' }[w] ?? '?');
 
 // ---------- Bausteine ----------
 function rng(seed) {
@@ -215,6 +219,12 @@ function jungle() {
     if (free(x, z)) half.push(box(x, z, 1.5 + r() * 2, 1.5 + r() * 2, 0.8 + r() * 1.3, 0x7b7b74));
   }
   half.push(box(-14, -16, 6, 0.8, 0.8, 0x5a3d22), box(20, -12, 0.8, 5, 0.8, 0x5a3d22));
+  // versteckte Landminen (gehören keinem Team) – nach dem Auslösen 30 s später wieder scharf
+  const mines = [];
+  for (let i = 0; i < 20 && mines.length < 8; i++) {
+    const x = (r() - 0.5) * 80, z = -6 - r() * 26;
+    if (free(x, z) && Math.hypot(x - 14, z + 34) > 6) mines.push([x, z]);
+  }
   return {
     name: 'Dschungel', size: 90,
     theme: { sky: 0x9fb89a, fog: [10, 65], fogColor: 0x7d9878, ground: 0x4a6a32, sun: 1.0, hemi: 0.9 },
@@ -227,6 +237,8 @@ function jungle() {
     deco: mirror(hdeco),
     spawns: spawnsAt(40),
     loot: mirrorLoot(lootPts),
+    mines: mines.flatMap(([x, z]) => [[x, z], [-x, -z]]),
+    vehicles: [{ type: 'jeep', team: 'red', x: 14, z: -34, yaw: Math.PI }, { type: 'jeep', team: 'blue', x: -14, z: 34, yaw: 0 }],
   };
 }
 
@@ -392,7 +404,49 @@ function airfield() {
   };
 }
 
-export const MAPS = [baseplate(), jungle(), harbor(), city(), basement(), mountains(), airfield()];
+// Großstadt: Straßen liegen 4 m hoch, darunter eine begehbare Kanalisation (Schächte mit Leitern).
+// Leitern: x/z, unten y0, oben top, n = Richtung zum Absteigen oben (aufs Dach / auf die Straße)
+function bigCity() {
+  const asphalt = 0x4a4a4e, concrete = 0x5d5d60, F = 4;
+  const up = (list) => list.map((b) => ({ ...b, y: (b.y || 0) + F }));
+  const half = [
+    // Untergrund (fest) mit Aussparungen für die Kanäle
+    box(-51.25, -36.25, 37.5, 67.5, F, asphalt), box(-30, -62.5, 5, 15, F, asphalt), box(0, -36.25, 55, 67.5, F, asphalt),
+    box(30, -62.5, 5, 15, F, asphalt), box(51.25, -36.25, 37.5, 67.5, F, asphalt), box(-65, 0, 10, 5, F, asphalt),
+    // Kanaldecken mit offenen Schächten
+    box(-53, 0, 14, 5, 0.4, concrete, 3.6), box(-22, 0, 44, 5, 0.4, concrete, 3.6),
+    box(-30, -48, 5, 14, 0.4, concrete, 3.6), box(-30, -20.75, 5, 36.5, 0.4, concrete, 3.6),
+    box(30, -38, 5, 34, 0.4, concrete, 3.6), box(30, -10.75, 5, 16.5, 0.4, concrete, 3.6),
+    // Gebäude auf Straßenhöhe
+    ...up(house(-48, -30, 12, 10, ['n'], { h: 9, c: 0x9a8f80, roof: 0x4a4a50 })),
+    ...up(house(12, -40, 14, 12, ['n', 'w'], { h: 12, c: 0x7f8a94, roof: 0x45474d })),
+    ...up(house(44, -48, 10, 8, ['n'], { h: 6, c: 0xa68b6b, roof: 0x55443a })),
+    ...up(house(-14, -16, 10, 8, ['n', 's'], { h: 4, c: 0xc9b28a, roof: 0x7a4a3a })),
+    ...up(house(46, -16, 10, 8, ['w', 'n'], { h: 4, c: 0xb7a58c, roof: 0x6a4a3a })),
+    ...up(house(-56, -54, 8, 8, ['e'], { h: 5, c: 0x8e8a84, roof: 0x4f4f52 })),
+    // Autos, Kisten, Bushaltestelle
+    ...up([box(-6, -30, 2, 4, 1.4, 0x8a2b2b), box(26, -8, 4, 2, 1.4, 0x2b4f8a), box(-38, -14, 2, 4, 1.4, 0x9a9a9a),
+      box(-22, -44, 4, 2, 1.4, 0x3a6a3a), box(20, -24, 1.4, 1.4, 1.4, 0x7a5c3a), box(-48, -8, 6, 1.2, 2.4, 0x6f7f8f)]),
+  ];
+  const lad = [
+    { x: -45.6, z: 0, y0: 0, top: F, nx: -1, nz: 0 }, { x: -30, z: -40.6, y0: 0, top: F, nx: 0, nz: -1 }, { x: 30, z: -20.6, y0: 0, top: F, nx: 0, nz: -1 },
+    { x: -41.3, z: -32, y0: F, top: F + 9.3, nx: -1, nz: 0 }, { x: 16, z: -46.7, y0: F, top: F + 12.3, nx: 0, nz: 1 }, { x: 38.3, z: -50, y0: F, top: F + 6.3, nx: 1, nz: 0 },
+  ];
+  const sp = spawnsAt(64);
+  for (const t of ['red', 'blue']) sp[t] = sp[t].map((s) => ({ ...s, y: F }));
+  return {
+    name: 'Großstadt', size: 140, floor: F,
+    theme: { sky: 0xb8c4d0, fog: [80, 240], ground: 0x2e3a2c, grid: 0, sun: 1.5, hemi: 1.1 },
+    view: [0, 34, 86, 0, -0.35],
+    boxes: [...border(140, 24, 0x6a6a6e), ...mirror(half)],
+    deco: [],
+    ladders: lad.flatMap((l) => [l, { ...l, x: -l.x, z: -l.z, nx: -l.nx, nz: -l.nz }]),
+    spawns: sp,
+    loot: mirrorLoot([[-48, -30, 'armor', F], [12, -40, 'ammo', F], [-14, -16, 'health', F], [-30, -30, 'health', 0], [0, 0, 'flash', 0], [30, -40, 'ammo', 0]]),
+  };
+}
+
+export const MAPS = [baseplate(), jungle(), harbor(), city(), basement(), mountains(), airfield(), bigCity()];
 let BOXES = MAPS[0].boxes;
 export let MAP = MAPS[0];
 export function setMap(i) { MAP = MAPS[i]; BOXES = MAP.boxes; }

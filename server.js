@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import {
   MAPS, setMap, PLAYER, WEAPONS, FLASH, WIN_SCORE, RESPAWN_MS, BOTS_PER_TEAM, LOOT_RESPAWN,
-  ROUND_MIN, CARRIERS, SHOP, DIFFICULTY, SHIELD, VEHICLES, ROCKET, MG, terrain, rayVehicle, raySphere, KNIFE, HELMET, EQUIP, BOMBER,
+  ROUND_MIN, CARRIERS, SHOP, DIFFICULTY, SHIELD, VEHICLES, ROCKET, MG, terrain, rayVehicle, raySphere, KNIFE, HELMET, EQUIP, BOMBER, EGG,
   wallDist, rayPlayer, blocked, groundAt, tryMove, clearLine, aimDir, eyeHeight, simulateNade, flashStrength,
 } from './public/shared.js';
 
@@ -97,12 +97,13 @@ function loadMap(i) {
   WAYPOINTS = [];
   for (let x = -s; x <= s; x += st) {
     for (let z = -s; z <= s; z += st) {
-      const g = terrain(x, z);
-      const steep = Math.max(Math.abs(terrain(x + 1, z) - g), Math.abs(terrain(x, z + 1) - g)) > 0.8;
-      if (!steep && !blocked(x, z, g, 0.8)) WAYPOINTS.push({ x, z });
+      const g = M.floor ?? terrain(x, z);
+      const steep = Math.max(Math.abs(terrain(x + 1, z) - terrain(x, z)), Math.abs(terrain(x, z + 1) - terrain(x, z))) > 0.8;
+      if (!steep && !blocked(x, z, g, 0.8) && groundAt(x, z, g + 0.1) >= g - 0.5) WAYPOINTS.push({ x, z, y: g });
     }
   }
-  mines = []; gasClouds = []; dogs = [];
+  mines = (M.mines || []).map(([x, z]) => ({ id: nextObj++, owner: WORLD, team: null, x, z, y: terrain(x, z), armAt: 0, map: i }));
+  gasClouds = []; dogs = [];
   nextRaid = Date.now() + BOMBER.every;
   loot = M.loot.map(([x, z, type, y], id) => ({ id, type, x, z, y: y || 0, on: true, at: 0 }));
   vehicles = (M.vehicles || []).map((v, id) => ({ ...v, id, pad: v, y: terrain(v.x, v.z), hp: VEHICLES[v.type].hp, alive: true, driver: null, tyaw: v.yaw, tpitch: 0, lastRocket: 0 }));
@@ -124,6 +125,7 @@ function readKit(m) {
     flashUp: int(m.flashUp, 0, SHOP.flashUp.max, 0),
     shield,
     helmet: m.helmet === true,
+    eggs: int(m.eggs, 0, EGG.max, 0),
     equip: Array.isArray(m.equip) ? [...new Set(m.equip.filter((k) => EQUIP[k]))] : [],
   };
 }
@@ -146,7 +148,7 @@ function spawn(p, announce = true) {
   const list = MAPS[mapIndex].spawns[p.team];
   const s = list[Math.floor(Math.random() * list.length)];
   Object.assign(p, {
-    x: s.x + (Math.random() - 0.5) * 1.5, y: terrain(s.x, s.z), z: s.z, veh: null, aimErr: 0,
+    x: s.x + (Math.random() - 0.5) * 1.5, y: s.y ?? terrain(s.x, s.z), z: s.z, stunUntil: 0, veh: null, aimErr: 0,
     yaw: p.team === 'red' ? Math.PI : 0, pitch: 0, hp: PLAYER.hp, armor: CARRIERS[p.kit.carrier].armor, alive: true,
     flashes: FLASH.count + p.kit.flashUp, medkits: p.kit.medkits, blindUntil: 0, wp: null, target: null, crouch: false,
   });
@@ -310,6 +312,18 @@ function throwNade(s, d, kind) {
 }
 function useEquip(s, k, d) {
   if (k === 'frag' || k === 'gas') return throwNade(s, d, k);
+  if (k === 'taser') { // Strahl: erster Gegner wird 1 s betäubt
+    const o = eyeOf(s);
+    let best = wallDist(o, d, EQUIP.taser.range), hit = null;
+    for (const p of players.values()) {
+      if (p === s || !p.alive || p.team === s.team || p.veh !== null) continue;
+      const h = rayPlayer(o, d, p);
+      if (h.t < best) { best = h.t; hit = p; }
+    }
+    if (hit) hit.stunUntil = Date.now() + EQUIP.taser.stun;
+    broadcast({ t: 'stun', id: hit ? hit.id : null, o: o.map(r2), e: o.map((c, i) => r2(c + d[i] * best)), ms: EQUIP.taser.stun });
+    return;
+  }
   const fx = -Math.sin(s.yaw), fz = -Math.cos(s.yaw);
   if (k === 'mine') {
     const own = mines.filter((m) => m.owner === s);
@@ -337,22 +351,22 @@ function dogThink(g, dt, now) {
     const d = Math.hypot(p.x - g.x, p.z - g.z);
     if (d < td && clearLine(eye, [p.x, p.y + 1, p.z])) { target = p; td = d; }
   }
-  const goal = target || (g.owner.alive ? g.owner : null);
+  const goal = target || (!g.chicken && g.owner.alive ? g.owner : null);
   if (!goal) return;
   const dx = goal.x - g.x, dz = goal.z - g.z, dist = Math.hypot(dx, dz) || 1;
   if (target && dist < 1.5) {
     if (now - g.lastBite > 800) {
       g.lastBite = now;
-      damage(target, E.bite, g);
+      damage(target, g.bite ?? E.bite, g);
       broadcast({ t: 'hit', id: target.id, by: g.owner.id, hp: Math.max(0, Math.ceil(target.hp)), armor: Math.round(target.armor), head: false });
-      if (target.hp <= 0) kill(g.owner, target, false, 'dog');
+      if (target.hp <= 0) kill(g.owner, target, false, g.chicken ? 'chicken' : 'dog');
     }
     g.yaw = Math.atan2(-dx, -dz);
     return;
   }
   if (!target && dist < 3) return;
   const mx = dx / dist, mz = dz / dist;
-  const step = E.speed * (target ? 1 : 0.7) * dt, p = { x: g.x, y: g.y, z: g.z };
+  const step = (g.speed ?? E.speed) * (target ? 1 : 0.7) * dt, p = { x: g.x, y: g.y, z: g.z };
   const okx = tryMove(p, 'x', mx * step, 0.8, 0.35), okz = tryMove(p, 'z', mz * step, 0.8, 0.35);
   if (!okx && !okz) { // festgefahren: seitlich ausweichen
     g.side = g.side || (Math.random() < 0.5 ? 1 : -1);
@@ -364,7 +378,7 @@ function dogThink(g, dt, now) {
 }
 function updateEquip(dt, now) {
   for (const g of dogs) dogThink(g, dt, now);
-  dogs = dogs.filter((g) => g.hp > 0 && now < g.until && players.has(g.owner.id));
+  dogs = dogs.filter((g) => g.hp > 0 && now < g.until && (g.owner === WORLD || players.has(g.owner.id)));
   for (const m of [...mines]) {
     if (now < m.armAt) continue;
     const near = [...players.values()].some((p) => p.alive && p.team !== m.team && Math.hypot(p.x - m.x, p.z - m.z) < (p.veh !== null ? 2.6 : 1.3) && Math.abs(p.y - m.y) < 1.2);
@@ -372,6 +386,11 @@ function updateEquip(dt, now) {
     mines = mines.filter((x) => x !== m);
     broadcast({ t: 'mineGone', id: m.id });
     blast([m.x, m.y + 0.2, m.z], EQUIP.mine.radius, EQUIP.mine.dmg, m.owner, 'mine', 300);
+    if (m.map !== undefined) setTimeout(() => { // Landmine der Map: nach 30 s wieder da
+      if (m.map !== mapIndex) return;
+      mines.push(m);
+      broadcast({ t: 'mine', id: m.id, team: null, p: [r2(m.x), r2(m.y), r2(m.z)] });
+    }, 30000);
   }
   gasClouds = gasClouds.filter((c) => now < c.until);
   for (const c of gasClouds) {
@@ -400,6 +419,31 @@ function raid() {
       blast([x, groundAt(x, z, 60) + 0.3, z], BOMBER.radius, BOMBER.dmg, WORLD, 'bomb', 600);
     }, BOMBER.warn + BOMBER.fly * k + 900);
   }
+}
+// Ei: fliegt, trifft den ersten Spieler (außer dem Werfer) oder platzt beim ersten Aufprall
+function throwEgg(s, d) {
+  const o = [s.x + d[0] * 0.6, s.y + eyeHeight(s) + d[1] * 0.6, s.z + d[2] * 0.6];
+  const v = [d[0] * FLASH.speed, d[1] * FLASH.speed + 2, d[2] * FLASH.speed];
+  const pts = simulateNade(o, v);
+  let idx = pts.length - 1, victim = null;
+  for (let i = 2; i < pts.length && !victim; i++) {
+    const p = pts[i];
+    for (const t of players.values()) {
+      if (t === s || !t.alive || t.veh !== null) continue;
+      if (Math.hypot(t.x - p[0], t.z - p[2]) < 0.6 && p[1] > t.y && p[1] < t.y + 1.95) { victim = t; idx = i; break; }
+    }
+    if (!victim && pts[i - 1][1] < pts[i - 2][1] && p[1] >= pts[i - 1][1]) { idx = i - 1; break; }
+  }
+  const map = mapIndex, at = pts[idx];
+  broadcast({ t: 'nade', id: s.id, o, v, k: 'egg', n: idx });
+  setTimeout(() => {
+    if (map !== mapIndex || roundOver) return;
+    broadcast({ t: 'splat', p: at.map(r2), id: victim ? victim.id : null });
+    if (Math.random() < EGG.chicken) {
+      const y = groundAt(at[0], at[2], at[1] + 0.3);
+      dogs.push({ id: nextObj++, dog: true, chicken: true, owner: WORLD, team: null, x: at[0], z: at[2], y, yaw: 0, hp: EGG.hp, until: Date.now() + EGG.life, lastBite: 0, bite: EGG.bite, speed: EGG.speed });
+    }
+  }, (idx / 60) * 1000);
 }
 function useWeapon(s, dirs, wi) {
   if (WEAPONS[wi].rocket) fireRocket(s, dirs[0], wi);
@@ -529,7 +573,7 @@ function pickWaypoint(b, now) {
     const d = Math.hypot(w.x - b.x, w.z - b.z);
     if (d < 4 || d > 28) return false;
     if (push && (w.z - b.z) * forward < -2) return false;
-    return clearLine(eye, [w.x, terrain(w.x, w.z) + 1, w.z]);
+    return clearLine(eye, [w.x, (w.y ?? terrain(w.x, w.z)) + 1, w.z]);
   });
   const pool = options.length ? options : WAYPOINTS;
   b.wp = pool[Math.floor(Math.random() * pool.length)];
@@ -537,7 +581,15 @@ function pickWaypoint(b, now) {
 }
 
 function botThink(b, dt, now) {
-  if (!b.alive) return;
+  if (!b.alive || now < (b.stunUntil || 0)) return;
+  const M = MAPS[mapIndex];
+  if (M.floor && b.y < M.floor - 1 && M.ladders) { // in die Kanalisation gefallen: zur nächsten Leiter und hoch
+    const L = M.ladders.filter((l) => l.y0 < 1).sort((a, c) => Math.hypot(a.x - b.x, a.z - b.z) - Math.hypot(c.x - b.x, c.z - b.z))[0];
+    const dx = L.x - b.x, dz = L.z - b.z, d = Math.hypot(dx, dz);
+    if (d < 0.9) { b.x = L.x + L.nx * 1.2; b.z = L.z + L.nz * 1.2; b.y = L.top; b.wp = null; }
+    else { b.yaw = Math.atan2(-dx, -dz); botMove(b, dx / d, dz / d, PLAYER.speed * 0.75 * dt); }
+    return;
+  }
   const blind = now < b.blindUntil;
   const eye = [b.x, b.y + PLAYER.eye, b.z];
   const D = DIFFICULTY[difficulty];
@@ -629,6 +681,7 @@ wss.on('connection', (ws) => {
       if (fresh) startRound(voteWinner(mapIndex));
       me = ws.me = newPlayer(name, team, false, readKit(m));
       me.ws = ws;
+      me.eggs = me.kit.eggs;
       spawn(me, false);
       players.set(me.id, me);
       updateBotKit();
@@ -697,7 +750,7 @@ wss.on('connection', (ws) => {
     if (m.t === 'shoot') {
       const W = Number.isInteger(m.w) ? WEAPONS[m.w] : null;
       const now = Date.now();
-      if (!W || !allowed(me, m.w) || !me.alive || roundOver || now - me.lastShot < W.interval - 40) return;
+      if (!W || !allowed(me, m.w) || !me.alive || roundOver || now - me.lastShot < W.interval - 40 || now < me.stunUntil) return;
       if (!Array.isArray(m.d) || m.d.length < 1 || m.d.length > W.pellets) return;
       const dirs = m.d.map(unit);
       if (dirs.some((d) => !d)) return;
@@ -713,9 +766,18 @@ wss.on('connection', (ws) => {
 
     if (m.t === 'equip' && typeof m.k === 'string' && EQUIP[m.k]) {
       const d = unit(m.d), now = Date.now();
-      if (!d || !me.alive || me.veh !== null || roundOver || !me.kit.equip.includes(m.k) || now < (me.cd[m.k] || 0)) return;
+      if (!d || !me.alive || me.veh !== null || roundOver || !me.kit.equip.includes(m.k) || now < (me.cd[m.k] || 0) || now < me.stunUntil) return;
       me.cd[m.k] = now + EQUIP[m.k].cd - 150;
       useEquip(me, m.k, d);
+      return;
+    }
+
+    if (m.t === 'egg') {
+      const d = unit(m.d), now = Date.now();
+      if (!d || !me.alive || me.veh !== null || roundOver || me.eggs <= 0 || now - (me.lastEgg || 0) < 700) return;
+      me.eggs--;
+      me.lastEgg = now;
+      throwEgg(me, d);
       return;
     }
 
@@ -775,7 +837,7 @@ setInterval(() => {
     t: 'snap',
     p: [...players.values()].map((p) => [p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), p.w, (p.crouch ? 1 : 0) | (p.light ? 2 : 0)]),
     v: vehicles.map((v) => [v.id, r2(v.x), r2(v.y), r2(v.z), r2(v.yaw), r2(v.tyaw), r2(v.tpitch)]),
-    d: dogs.map((g) => [g.id, r2(g.x), r2(g.y), r2(g.z), r2(g.yaw), g.team === 'red' ? 0 : 1]),
+    d: dogs.map((g) => [g.id, r2(g.x), r2(g.y), r2(g.z), r2(g.yaw), g.chicken ? 2 : g.team === 'red' ? 0 : 1]),
   });
 }, 50);
 

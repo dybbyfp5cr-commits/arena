@@ -108,3 +108,18 @@ table.help td:nth-child(odd) { color: #f5b942; font-weight: 600; text-align: rig
 #board th, #board td { padding: 6px 10px; text-align: left; }
 #board th { opacity: .6; font-weight: 400; border-bottom: 1px solid #333; }
 #board tr.me td { background: rgba(255,255,255,.08); }
+/* Ei: Schleim läuft herunter */
+#slime { position: absolute; inset: 0; overflow: hidden; display: none; }
+#slime.on { display: block; animation: slimeOut 6s forwards; }
+#slime .drip { position: absolute; top: -10%; height: 45%; border-radius: 0 0 50% 50%; background: linear-gradient(rgba(240,236,190,.92), rgba(196,206,110,.85)); animation: drip 4s ease-in forwards; }
+#slime .yolk { position: absolute; left: 38%; top: 22%; width: 24vmin; height: 20vmin; border-radius: 50%; background: radial-gradient(circle, rgba(255,196,40,.95) 0 35%, rgba(245,238,200,.85) 36% 70%, transparent 72%); }
+@keyframes drip { to { transform: translateY(170%); } }
+@keyframes slimeOut { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
+/* Taser: Blitze und blaues Flackern */
+#zap { position: absolute; inset: 0; display: none; pointer-events: none; }
+body.zapped #zap { display: block; animation: zapFlick .09s steps(2) infinite; background:
+  linear-gradient(115deg, transparent 47%, rgba(190,220,255,.95) 48%, transparent 49.5%),
+  linear-gradient(70deg, transparent 30%, rgba(160,200,255,.9) 30.8%, transparent 31.8%),
+  linear-gradient(160deg, transparent 62%, rgba(210,230,255,.9) 62.6%, transparent 63.6%),
+  radial-gradient(circle, rgba(90,140,255,.15), rgba(40,80,255,.45)); }
+@keyframes zapFlick { 0% { opacity: 1; transform: translate(-6px, 3px) scaleX(-1); } 100% { opacity: .55; transform: translate(5px, -4px); } }
