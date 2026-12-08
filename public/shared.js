@@ -213,11 +213,14 @@ function basement() {
     half.push(...wallLine(false, line, -30, 30, { h: 3.2, c: wc, gaps: pickGaps(), gapW: 2, lintel: 3.2 }));
   }
   const hdeco = [];
+  const lootPts = [[-24, -24, 'health'], [0, -18, 'ammo'], [-12, -12, 'armor'], [24, -12, 'flash'], [-24, 0, 'ammo']];
+  const nearLoot = (x, z) => lootPts.some(([lx, lz]) => Math.hypot(lx - x, lz - z) < 3.5 || Math.hypot(-lx - x, -lz - z) < 3.5);
   for (const cx of cells) {
     for (const cz of [-24, -12]) {
       const k = r();
       const x = cx + (r() - 0.5) * 4, z = cz + (r() - 0.5) * 4;
       if (cz === -24 && Math.abs(cx) <= 12) continue; // Spawnzone frei
+      if (nearLoot(x, z)) continue;
       if (k < 0.35) half.push(box(x, z, 1.2, 1.2, 1.2, 0x7a5c3a), box(x + 1.3, z, 1.2, 1.2, 1.2, 0x7a5c3a));
       else if (k < 0.7) half.push(box(x, z, 4, 0.8, 2.2, 0x4a4f55));
       else half.push(box(x, z, 0.8, 0.8, 3.2, 0x6b6862));
@@ -232,8 +235,8 @@ function basement() {
     view: [-12, 1.7, -27, Math.PI, 0],
     boxes: [...border(60, 3.6, 0x4a4844), box(0, 0, 61, 61, 0.4, 0x2c2b29, 3.2), ...mirror(half)],
     deco: mirror(hdeco).filter((d, i, a) => a.findIndex((e) => e.x === d.x && e.z === d.z) === i),
-    spawns: spawnsAt(26),
-    loot: mirrorLoot([[-24, -24, 'health'], [0, -18, 'ammo'], [-12, -12, 'armor'], [24, -12, 'flash'], [-24, 0, 'ammo']]),
+    spawns: spawnsAt(26, [-12, -9, 0, 9, 12]),
+    loot: mirrorLoot(lootPts),
   };
 }
 
