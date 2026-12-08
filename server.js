@@ -109,14 +109,37 @@ function kill(killer, victim, head, w) {
     roundOver = true;
     const next = (mapIndex + 1) % MAPS.length;
     broadcast({ t: 'win', team: killer.team, next });
-    setTimeout(() => {
-      score.red = score.blue = 0;
-      loadMap(next);
-      roundOver = false;
-      for (const p of players.values()) { p.kills = p.deaths = 0; spawn(p, false); }
-      broadcast({ t: 'reset', score, map: mapIndex, players: [...players.values()].map(pub), loot: lootState() });
-      lobby();
-    }, 6000);
+    setTimeout(() => startRound(next), 6000);
+  }
+}
+
+// Neue Runde auf einer Map starten (nach Sieg oder Abstimmung)
+function startRound(i) {
+  score.red = score.blue = 0;
+  loadMap(i);
+  roundOver = false;
+  votes.clear();
+  for (const p of players.values()) { p.kills = p.deaths = 0; spawn(p, false); }
+  broadcast({ t: 'reset', score, map: mapIndex, players: [...players.values()].map(pub), loot: lootState() });
+  sendVotes();
+  lobby();
+}
+
+// ---------- Map-Abstimmung ----------
+const votes = new Map(); // Spieler-ID -> Map-Index
+function sendVotes() {
+  const counts = MAPS.map(() => 0);
+  for (const v of votes.values()) counts[v]++;
+  broadcast({ t: 'votes', counts, total: humans() });
+  return counts;
+}
+function vote(p, i) {
+  if (roundOver || !Number.isInteger(i) || !MAPS[i] || i === mapIndex) return;
+  votes.set(p.id, i);
+  const counts = sendVotes();
+  if (counts[i] > humans() / 2) {
+    broadcast({ t: 'voted', map: i });
+    startRound(i);
   }
 }
 
@@ -305,6 +328,7 @@ wss.on('connection', (ws) => {
       players.set(me.id, me);
       send(ws, { t: 'welcome', id: me.id, players: [...players.values()].map(pub), score, map: mapIndex, loot: lootState(), bots: teamBots });
       broadcast({ t: 'join', player: pub(me) }, ws);
+      sendVotes();
       if (m.bots === false && teamBots[team]) { teamBots[team] = false; syncBots(); broadcast({ t: 'bots', team, on: false, by: me.id }); }
       else lobby();
       return;
@@ -342,6 +366,8 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (m.t === 'vote') { vote(me, m.map); return; }
+
     if (m.t === 'bots' && typeof m.on === 'boolean' && teamBots[me.team] !== m.on) {
       teamBots[me.team] = m.on;
       syncBots();
@@ -352,7 +378,9 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     if (!me) return;
     players.delete(me.id);
+    votes.delete(me.id);
     broadcast({ t: 'leave', id: me.id });
+    sendVotes();
     // Wenn ein Team keine echten Spieler mehr hat, kommen seine Bots zurück
     if (![...players.values()].some((p) => !p.bot && p.team === me.team) && !teamBots[me.team]) {
       teamBots[me.team] = true;
