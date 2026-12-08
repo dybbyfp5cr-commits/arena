@@ -45,9 +45,22 @@ body.scoped #crosshair { display: none; }
 #feed { position: absolute; top: 14px; right: 14px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
 #feed div { background: rgba(0,0,0,.5); padding: 4px 10px; border-radius: 6px; font-size: 14px; }
 
-#hpwrap { position: absolute; left: 20px; bottom: 20px; width: 240px; height: 22px; background: rgba(0,0,0,.5); border-radius: 6px; overflow: hidden; }
+#vitals { position: absolute; left: 20px; bottom: 20px; width: 240px; display: flex; flex-direction: column; gap: 5px; }
+#vitals .bar { position: relative; height: 20px; background: rgba(0,0,0,.5); border-radius: 6px; overflow: hidden; }
 #hp { height: 100%; width: 100%; background: #4cd964; transition: width .15s; }
-#hpText { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-weight: 700; text-shadow: 0 1px 2px #000; }
+#armor { height: 100%; width: 0; background: #3f7fff; transition: width .15s; }
+#vitals span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; text-shadow: 0 1px 2px #000; }
+#status { font-size: 13px; background: rgba(0,0,0,.45); padding: 4px 8px; border-radius: 6px; line-height: 1.5; }
+#status b { color: #f5b942; }
+#status .ready { color: #6dff8a; }
+#mapLabel { position: absolute; top: 14px; left: 14px; background: rgba(0,0,0,.45); padding: 6px 12px; border-radius: 8px; font-weight: 600; }
+#toast { position: absolute; top: 30%; left: 50%; transform: translateX(-50%); font-size: 20px; font-weight: 700; text-shadow: 0 2px 6px #000; opacity: 0; transition: opacity .3s; }
+.mapname { font-size: 18px; margin: -6px 0 0; color: #f5b942; }
+.check { font-size: 15px; display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.check input { width: 18px; height: 18px; }
+table.help { font-size: 13px; opacity: .8; border-collapse: collapse; }
+table.help td { padding: 2px 8px; text-align: left; }
+table.help td:nth-child(odd) { color: #f5b942; font-weight: 600; text-align: right; }
 
 #weapons { position: absolute; right: 20px; bottom: 18px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
 .slot { background: rgba(0,0,0,.45); padding: 4px 12px; border-radius: 6px; font-size: 14px; opacity: .6; display: flex; gap: 12px; }

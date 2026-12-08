@@ -1,74 +1,246 @@
-// Gemeinsame Daten für Server und Browser: Karte, Waffen, Regeln, Physik und Treffer-Mathematik.
+// Gemeinsame Daten für Server und Browser: Maps, Waffen, Regeln, Physik und Treffer-Mathematik.
 
-export const PLAYER = { radius: 0.4, eye: 1.6, height: 1.8, hp: 100, speed: 6, sprint: 9 };
+export const PLAYER = { radius: 0.4, eye: 1.6, crouchEye: 1.05, height: 1.8, crouchHeight: 1.25, hp: 100, speed: 5.5, sprint: 8.5, crouchSpeed: 2.6 };
 export const WIN_SCORE = 30;
 export const RESPAWN_MS = 3000;
 export const BOTS_PER_TEAM = 2;
-export const FLASH = { count: 2, fuse: 1500, speed: 16, radius: 25 };
+export const FLASH = { count: 2, max: 3, fuse: 1500, speed: 16, radius: 25 };
+export const ECHO = { cooldown: 30000, duration: 4000, radius: 35 };
+export const LOOT_RESPAWN = 20000;
+export const LOOT_TYPES = {
+  health: { name: 'Medikit +50', color: 0xe04040 },
+  armor: { name: 'Schutzweste +50', color: 0x3f7fff },
+  ammo: { name: 'Munition aufgefüllt', color: 0xb5a642 },
+  flash: { name: 'Blendgranate +1', color: 0xeeeeee },
+};
 
 export const WEAPONS = [
-  { name: 'Sturmgewehr', interval: 110, mag: 30, reload: 1800, body: 22, head: 55, spread: 0.012, pellets: 1, auto: true, range: 120 },
-  { name: 'Schrotflinte', interval: 750, mag: 6, reload: 2200, body: 16, head: 24, spread: 0.07, pellets: 8, auto: false, range: 35 },
-  { name: 'Scharfschütze', interval: 1300, mag: 5, reload: 2600, body: 85, head: 150, spread: 0.05, scopedSpread: 0.0015, pellets: 1, auto: false, range: 200, zoom: 3.5 },
+  { name: 'Sturmgewehr', interval: 110, mag: 30, reload: 2000, body: 22, head: 55, spread: 0.014, pellets: 1, auto: true, range: 120, ads: 1.35, kick: 0.008 },
+  { name: 'Schrotflinte', interval: 750, mag: 6, reload: 2400, body: 16, head: 24, spread: 0.07, pellets: 8, auto: false, range: 35, ads: 1.15, kick: 0.035 },
+  { name: 'Scharfschütze', interval: 1300, mag: 5, reload: 2800, body: 85, head: 150, spread: 0.05, scopedSpread: 0.0015, pellets: 1, auto: false, range: 200, ads: 3.5, scope: true, kick: 0.045 },
 ];
 
-// ---------- Karte ----------
-// Quader: Mitte x/z, Breite w (x), Tiefe d (z), Unterkante y (Standard 0), Höhe h, Art k.
-function house(cx, cz, w, d, doors) {
-  const T = 0.3, H = 3, DOOR = 1.6, DOOR_H = 2.3, WIN = 1.4;
-  const out = [];
-  const side = (alongX, fixed, from, to, door) => {
-    const mk = (a0, a1, y0, y1) => (alongX
-      ? { x: (a0 + a1) / 2, z: fixed, w: a1 - a0, d: T, y: y0, h: y1 - y0, k: 'house' }
-      : { x: fixed, z: (a0 + a1) / 2, w: T, d: a1 - a0, y: y0, h: y1 - y0, k: 'house' });
-    const mid = (from + to) / 2;
-    const gap = door ? DOOR : WIN;
-    out.push(mk(from, mid - gap / 2, 0, H), mk(mid + gap / 2, to, 0, H));
-    if (door) out.push(mk(mid - gap / 2, mid + gap / 2, DOOR_H, H));
-    else out.push(mk(mid - gap / 2, mid + gap / 2, 0, 1), mk(mid - gap / 2, mid + gap / 2, 2, H)); // Fenster
+// ---------- Bausteine ----------
+function rng(seed) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  const x0 = cx - w / 2, x1 = cx + w / 2, z0 = cz - d / 2, z1 = cz + d / 2;
-  side(true, z0, x0, x1, doors.includes('n'));
-  side(true, z1, x0, x1, doors.includes('s'));
-  side(false, x0, z0 + T / 2, z1 - T / 2, doors.includes('w'));
-  side(false, x1, z0 + T / 2, z1 - T / 2, doors.includes('e'));
-  out.push({ x: cx, z: cz, w: w + 0.6, d: d + 0.6, y: H, h: 0.3, k: 'roof' });
+}
+// Quader: Mitte x/z, Breite w (x), Tiefe d (z), Höhe h, Farbe c, Unterkante y, inv = unsichtbar aber fest
+const box = (x, z, w, d, h, c, y = 0, inv = false) => ({ x, z, w, d, h, c, y, inv });
+const mirror = (list) => list.flatMap((b) => [b, { ...b, x: -b.x, z: -b.z }]); // punktsymmetrisch = fair
+const border = (size, h, c, inv = false) => {
+  const s = size / 2;
+  return [box(0, -s, size + 1, 1, h, c, 0, inv), box(0, s, size + 1, 1, h, c, 0, inv), box(-s, 0, 1, size, h, c, 0, inv), box(s, 0, 1, size, h, c, 0, inv)];
+};
+
+function wallLine(alongX, fixed, from, to, { h = 3, c, t = 0.3, gaps = [], gapW = 1.6, lintel = 2.3, windows = [], winW = 1.4 }) {
+  const holes = [...gaps.map((p) => ({ p, w: gapW, door: true })), ...windows.map((p) => ({ p, w: winW, door: false }))].sort((a, b) => a.p - b.p);
+  const out = [];
+  const mk = (a0, a1, y0, y1) => {
+    if (a1 - a0 < 0.01 || y1 - y0 < 0.01) return;
+    out.push(alongX ? box((a0 + a1) / 2, fixed, a1 - a0, t, y1 - y0, c, y0) : box(fixed, (a0 + a1) / 2, t, a1 - a0, y1 - y0, c, y0));
+  };
+  let cur = from;
+  for (const hl of holes) {
+    const a = hl.p - hl.w / 2, b = hl.p + hl.w / 2;
+    mk(cur, a, 0, h);
+    if (hl.door) mk(a, b, lintel, h);
+    else { mk(a, b, 0, 1); mk(a, b, 2, h); }
+    cur = b;
+  }
+  mk(cur, to, 0, h);
   return out;
 }
-const crate = (x, z, s = 1.2, y = 0) => ({ x, z, w: s, d: s, y, h: s, k: 'crate' });
-const low = (x, z, w, d) => ({ x, z, w, d, h: 1.1, k: 'crate' });
 
-export const MAP = {
-  size: 80,
-  boxes: [
-    // Außenwände
-    { x: 0, z: -40, w: 80, d: 1, h: 6, k: 'wall' },
-    { x: 0, z: 40, w: 80, d: 1, h: 6, k: 'wall' },
-    { x: -40, z: 0, w: 1, d: 80, h: 6, k: 'wall' },
-    { x: 40, z: 0, w: 1, d: 80, h: 6, k: 'wall' },
-    // Häuser (punktsymmetrisch, damit es fair ist)
-    ...house(-12, -8, 10, 7, ['n', 's']),
-    ...house(12, 8, 10, 7, ['n', 's']),
-    ...house(-22, 16, 8, 6, ['e', 's']),
-    ...house(22, -16, 8, 6, ['w', 'n']),
-    ...house(0, -22, 6, 5, ['s', 'e']),
-    ...house(0, 22, 6, 5, ['n', 'w']),
-    // Seitenmauern
-    { x: -32, z: 0, w: 1, d: 16, h: 3.5, k: 'wall' },
-    { x: 32, z: 0, w: 1, d: 16, h: 3.5, k: 'wall' },
-    // Deckung
-    low(0, 0, 3, 1), crate(-4, 0), crate(4, 0),
-    low(-8, -31, 5, 0.8), low(8, -31, 5, 0.8), low(-8, 31, 5, 0.8), low(8, 31, 5, 0.8),
-    crate(-5, -13), crate(5, 13),
-    crate(-26, -6, 2), crate(-26, -6, 1.2, 2), crate(26, 6, 2), crate(26, 6, 1.2, 2),
-    crate(-18, -26, 1.5), crate(18, 26, 1.5), crate(24, -30, 1.5), crate(-24, 30, 1.5),
-    crate(-30, -24), crate(30, 24), low(-16, 0, 1, 4), low(16, 0, 1, 4),
-  ],
-  spawns: {
-    red: [{ x: -10, z: -36 }, { x: -4, z: -36 }, { x: 4, z: -36 }, { x: 10, z: -36 }, { x: 0, z: -34 }],
-    blue: [{ x: -10, z: 36 }, { x: -4, z: 36 }, { x: 4, z: 36 }, { x: 10, z: 36 }, { x: 0, z: 34 }],
-  },
-};
+function house(cx, cz, w, d, doors, { h = 3, c = 0xd9ccb0, roof = 0x8a4b3a, roofOn = true, win = true } = {}) {
+  const t = 0.3, x0 = cx - w / 2, x1 = cx + w / 2, z0 = cz - d / 2, z1 = cz + d / 2;
+  const o = (side, a, b) => ({
+    h, c, t, lintel: Math.min(2.3, h),
+    gaps: doors.includes(side) ? [(a + b) / 2] : [],
+    windows: !doors.includes(side) && win && b - a > 4 ? [(a + b) / 2] : [],
+  });
+  return [
+    ...wallLine(true, z0, x0, x1, o('n', x0, x1)),
+    ...wallLine(true, z1, x0, x1, o('s', x0, x1)),
+    ...wallLine(false, x0, z0 + t / 2, z1 - t / 2, o('w', z0, z1)),
+    ...wallLine(false, x1, z0 + t / 2, z1 - t / 2, o('e', z0, z1)),
+    ...(roofOn ? [box(cx, cz, w + 0.6, d + 0.6, 0.3, roof, h)] : []),
+  ];
+}
+
+// Treppe: Stufen à 0.4 m (man läuft automatisch hoch)
+function stairs(x, z, dx, dz, n, c, w = 2) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const px = x + dx * i * 0.6, pz = z + dz * i * 0.6;
+    out.push(dx ? box(px, pz, 0.6, w, (i + 1) * 0.4, c) : box(px, pz, w, 0.6, (i + 1) * 0.4, c));
+  }
+  return out;
+}
+
+const spawnsAt = (z, xs = [-12, -6, 0, 6, 12]) => ({
+  red: xs.map((x) => ({ x, z: -z })),
+  blue: xs.map((x) => ({ x, z })),
+});
+const mirrorLoot = (list) => list.flatMap(([x, z, t, y = 0]) => (x || z ? [[x, z, t, y], [-x, -z, t, y]] : [[x, z, t, y]]));
+
+// ---------- Maps ----------
+function baseplate() {
+  const C = [0xe05a47, 0x4f8ef0, 0xf2c14e, 0x5cc28a, 0xa070e0, 0xcfd3d8];
+  const half = [
+    box(-14, -10, 4, 4, 2.4, C[0]), ...stairs(-14, -15.3, 0, 1, 6, C[5]),
+    box(12, -24, 6, 3, 1.6, C[1]), ...stairs(7, -24, 1, 0, 4, C[5]),
+    box(0, -8, 10, 0.6, 1.2, C[1]), box(-6, -18, 1, 6, 3, C[2]), box(8, -14, 3, 3, 3, C[3]),
+    box(20, -6, 6, 1, 2, C[4]), box(-24, -2, 2, 2, 1.2, C[5]), box(-24, -2, 1.2, 1.2, 1.2, C[0], 1.2),
+    box(-26, -20, 1, 8, 2.5, C[3]), box(26, -28, 4, 1, 1.2, C[2]), box(-10, -30, 5, 0.8, 1.1, C[4]), box(10, -30, 5, 0.8, 1.1, C[4]),
+  ];
+  return {
+    name: 'Baseplate', size: 80,
+    theme: { sky: 0xbfd9f2, fog: [70, 170], ground: 0xb9bec4, grid: 0.18, sun: 1.7, hemi: 1.3 },
+    view: [0, 14, 46, 0, -0.35],
+    boxes: [...border(80, 6, 0x9aa0a6), ...mirror(half), box(0, 0, 4, 4, 0.8, C[5]), box(0, 0, 2, 2, 0.8, C[1], 0.8)],
+    deco: [],
+    spawns: spawnsAt(36),
+    loot: mirrorLoot([[-14, -10, 'health', 2.4], [0, -13, 'ammo'], [-20, -20, 'armor'], [10, -4, 'flash'], [-30, -30, 'ammo']]),
+  };
+}
+
+function jungle() {
+  const r = rng(7);
+  const lootPts = [[0, 0, 'armor', 1.2], [-22, -18, 'health'], [18, -24, 'ammo'], [-34, -6, 'flash'], [8, -34, 'ammo']];
+  const free = (x, z) => !(Math.abs(z + 40) < 7 && Math.abs(x) < 16) && !(Math.abs(x) < 9 && z > -9)
+    && lootPts.every(([lx, lz]) => Math.hypot(lx - x, lz - z) > 2.5);
+  const half = [], hdeco = [];
+  const greens = [0x2f6b2a, 0x3d7d33, 0x285c25, 0x46863a];
+  for (let i = 0; i < 28; i++) {
+    const x = (r() - 0.5) * 84, z = -3 - r() * 39;
+    if (!free(x, z)) continue;
+    half.push(box(x, z, 0.7, 0.7, 7, 0x5a3d22));
+    hdeco.push({ t: 's', x, y: 6 + r() * 1.5, z, r: 2.2 + r() * 1.3, c: greens[i % 4] });
+    hdeco.push({ t: 's', x: x + 1, y: 7.5, z: z - 0.6, r: 1.6, c: greens[(i + 1) % 4] });
+  }
+  for (let i = 0; i < 34; i++) {
+    const x = (r() - 0.5) * 84, z = -2 - r() * 40;
+    if (free(x, z)) hdeco.push({ t: 's', x, y: 0.4, z, r: 0.8 + r() * 0.7, c: greens[i % 4] });
+  }
+  for (let i = 0; i < 9; i++) {
+    const x = (r() - 0.5) * 80, z = -6 - r() * 34;
+    if (free(x, z)) half.push(box(x, z, 1.5 + r() * 2, 1.5 + r() * 2, 0.8 + r() * 1.3, 0x7b7b74));
+  }
+  half.push(box(-14, -16, 6, 0.8, 0.8, 0x5a3d22), box(20, -12, 0.8, 5, 0.8, 0x5a3d22));
+  return {
+    name: 'Dschungel', size: 90,
+    theme: { sky: 0x9fb89a, fog: [10, 65], fogColor: 0x7d9878, ground: 0x4a6a32, sun: 1.0, hemi: 0.9 },
+    view: [0, 10, 44, 0, -0.25],
+    boxes: [
+      ...border(90, 6, 0x3d4a2c), ...mirror(half),
+      ...house(0, 0, 12, 10, ['n', 's', 'e', 'w'], { h: 3.5, c: 0x8f8f80, roofOn: false, win: false }),
+      box(0, 0, 3, 3, 1.2, 0x7d7d70),
+    ],
+    deco: mirror(hdeco),
+    spawns: spawnsAt(40),
+    loot: mirrorLoot(lootPts),
+  };
+}
+
+function harbor() {
+  const C = [0xb03a2e, 0x2e6db0, 0x2e9e5b, 0xd1a33a, 0x7a4bb0];
+  const cont = (x, z, c, y = 0, rot = false) => (rot ? box(x, z, 2.45, 6.1, 2.6, c, y) : box(x, z, 6.1, 2.45, 2.6, c, y));
+  const crane = (x, z, c) => [
+    box(x - 3, z - 2.5, 0.8, 0.8, 12, c), box(x + 3, z - 2.5, 0.8, 0.8, 12, c),
+    box(x - 3, z + 2.5, 0.8, 0.8, 12, c), box(x + 3, z + 2.5, 0.8, 0.8, 12, c),
+    box(x, z, 18, 1.2, 1.2, c, 12), box(x + 2, z, 2.5, 2.2, 2, 0x333333, 13.2),
+  ];
+  const half = [
+    cont(-20, -12, C[0]), cont(-20, -12, C[1], 2.6), cont(-20, -15, C[2]),
+    cont(-8, -20, C[3], 0, true), cont(6, -10, C[4]), cont(6, -10, C[0], 2.6),
+    cont(18, -22, C[1]), cont(18, -19.5, C[2]), cont(-34, -16, C[3], 0, true), cont(30, -8, C[4], 0, true),
+    ...crane(8, -27, 0xe0a020),
+    ...house(-26, -32, 14, 9, ['n', 'e'], { h: 4, c: 0x9aa3a8, roof: 0x55606a }),
+    box(-6, -6, 1.2, 1.2, 1.2, 0x8a6a40), box(-4.6, -6, 1.2, 1.2, 1.2, 0x8a6a40), box(-5.3, -6, 1.2, 1.2, 1.2, 0x8a6a40, 1.2),
+    box(30, -34, 2, 2, 1, 0x8a6a40), box(-12, -36, 4, 0.8, 1.1, 0x6d6d68), box(12, -36, 4, 0.8, 1.1, 0x6d6d68),
+  ];
+  return {
+    name: 'Hafen', size: 90,
+    theme: { sky: 0xa9c4dc, fog: [45, 170], fogColor: 0xb5c6d4, ground: 0x85857f, sun: 1.6, hemi: 1.2 },
+    view: [0, 16, 52, 0, -0.35],
+    boxes: [...border(90, 0.8, 0x6d6d68), ...border(90, 8, 0, true), ...mirror(half), box(0, 0, 2, 6, 1.2, 0x8a6a40)],
+    deco: [{ t: 'b', x: 0, y: -0.6, z: 0, w: 400, h: 0.2, d: 400, c: 0x2a5d7a }],
+    spawns: spawnsAt(40),
+    loot: mirrorLoot([[-26, -32, 'armor'], [6, -13, 'health'], [-12, -4, 'ammo'], [24, -30, 'flash'], [-38, -36, 'health']]),
+  };
+}
+
+function city() {
+  const r = rng(42);
+  const C = [0xb7a99a, 0x9fa8b3, 0xc4b59b, 0x8d7f74, 0xa39488];
+  const car = (x, z, alongX, c) => (alongX
+    ? [box(x, z, 4.2, 1.9, 1.1, c), box(x - 0.3, z, 2.2, 1.7, 0.7, 0x222831, 1.1)]
+    : [box(x, z, 1.9, 4.2, 1.1, c), box(x, z - 0.3, 1.7, 2.2, 0.7, 0x222831, 1.1)]);
+  const half = [], hdeco = [];
+  for (const [x, z, w, d] of [[-32, -22, 18, 12], [0, -22, 18, 12], [32, -22, 18, 12]]) {
+    half.push(box(x, z, w, d, 9 + Math.floor(r() * 12), C[Math.floor(r() * C.length)]));
+    hdeco.push({ t: 'b', x, y: 0.06, z, w: w + 3, d: d + 3, h: 0.12, c: 0x9a9a96 });
+  }
+  half.push(...house(-32, 0, 14, 10, ['n', 's', 'e'], { h: 3.4, c: 0xc9b79c, roof: 0x5b5148 }));
+  half.push(...car(-16, -12, false, 0xb02a2a), ...car(16, -34, false, 0x2a5ab0), ...car(-44, -10, false, 0xdddddd),
+    ...car(4, -13, true, 0x2a2a2a), ...car(-28, -38, true, 0xd1a33a));
+  for (const [x, z] of [[-14, -30], [14, -30], [-24, -14], [24, -14]]) half.push(box(x, z, 0.25, 0.25, 5, 0x333333));
+  half.push(box(-6, -38, 4, 0.8, 1.1, 0x777777), box(6, -38, 4, 0.8, 1.1, 0x777777));
+  return {
+    name: 'Stadt', size: 100,
+    theme: { sky: 0xc8d5e2, fog: [55, 190], ground: 0x4b4d52, sun: 1.6, hemi: 1.2 },
+    view: [0, 18, 56, 0, -0.35],
+    boxes: [...border(100, 8, 0x8d7f74), ...mirror(half), box(0, 0, 5, 5, 0.6, 0x9aa0a6), box(0, 0, 1, 1, 2, 0x9aa0a6)],
+    deco: mirror(hdeco),
+    spawns: spawnsAt(46),
+    loot: mirrorLoot([[-32, 0, 'armor'], [2, 2, 'health', 0.6], [-16, -6, 'ammo'], [16, -14, 'flash'], [-44, -40, 'health']]),
+  };
+}
+
+function basement() {
+  const r = rng(99);
+  const wc = 0x5d5a54;
+  const cells = [-24, -12, 0, 12, 24];
+  const pickGaps = () => { const g = cells.filter(() => r() > 0.35); return g.length >= 2 ? g : [cells[1], cells[3]]; };
+  const half = [];
+  for (const line of [-18, -6]) {
+    half.push(...wallLine(true, line, -30, 30, { h: 3.2, c: wc, gaps: pickGaps(), gapW: 2, lintel: 3.2 }));
+    half.push(...wallLine(false, line, -30, 30, { h: 3.2, c: wc, gaps: pickGaps(), gapW: 2, lintel: 3.2 }));
+  }
+  const hdeco = [];
+  for (const cx of cells) {
+    for (const cz of [-24, -12]) {
+      const k = r();
+      const x = cx + (r() - 0.5) * 4, z = cz + (r() - 0.5) * 4;
+      if (cz === -24 && Math.abs(cx) <= 12) continue; // Spawnzone frei
+      if (k < 0.35) half.push(box(x, z, 1.2, 1.2, 1.2, 0x7a5c3a), box(x + 1.3, z, 1.2, 1.2, 1.2, 0x7a5c3a));
+      else if (k < 0.7) half.push(box(x, z, 4, 0.8, 2.2, 0x4a4f55));
+      else half.push(box(x, z, 0.8, 0.8, 3.2, 0x6b6862));
+    }
+  }
+  const lamps = [[-12, -24], [0, -12], [-24, -12], [24, -24], [12, 0]];
+  for (const [x, z] of lamps) hdeco.push({ t: 'b', x, y: 3.12, z, w: 1.2, h: 0.08, d: 0.3, c: 0xfff1c0, glow: true });
+  const allLamps = [...lamps, ...lamps.filter(([x, z]) => x || z).map(([x, z]) => [-x, -z])];
+  return {
+    name: 'Kellerräume', size: 60,
+    theme: { sky: 0x000000, fog: [4, 34], fogColor: 0x050505, ground: 0x3b3a37, sun: 0, hemi: 0.06, dark: true, lamps: allLamps.slice(0, 8) },
+    view: [-12, 1.7, -27, Math.PI, 0],
+    boxes: [...border(60, 3.6, 0x4a4844), box(0, 0, 61, 61, 0.4, 0x2c2b29, 3.2), ...mirror(half)],
+    deco: mirror(hdeco).filter((d, i, a) => a.findIndex((e) => e.x === d.x && e.z === d.z) === i),
+    spawns: spawnsAt(26),
+    loot: mirrorLoot([[-24, -24, 'health'], [0, -18, 'ammo'], [-12, -12, 'armor'], [24, -12, 'flash'], [-24, 0, 'ammo']]),
+  };
+}
+
+export const MAPS = [baseplate(), jungle(), harbor(), city(), basement()];
+let BOXES = MAPS[0].boxes;
+export let MAP = MAPS[0];
+export function setMap(i) { MAP = MAPS[i]; BOXES = MAP.boxes; }
 
 // Trefferzonen relativ zu den Füßen: [Höhe, Radius]
 export const HITBOX = { head: [1.65, 0.25], body: [1.05, 0.45], legs: [0.45, 0.4] };
@@ -102,10 +274,9 @@ export function raySphere(o, d, c, r) {
   return t >= 0 ? t : Infinity;
 }
 
-// Distanz bis zur nächsten Wand bzw. zum Boden
 export function wallDist(o, d, range = 120) {
   let m = range;
-  for (const b of MAP.boxes) {
+  for (const b of BOXES) {
     const t = rayBox(o, d, b);
     if (t < m) m = t;
   }
@@ -113,7 +284,6 @@ export function wallDist(o, d, range = 120) {
   return m;
 }
 
-// Freie Sicht zwischen zwei Punkten?
 export function clearLine(a, b) {
   const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
   const len = Math.hypot(d[0], d[1], d[2]);
@@ -122,21 +292,23 @@ export function clearLine(a, b) {
 }
 
 export function rayPlayer(o, d, p) {
-  const th = raySphere(o, d, [p.x, p.y + HITBOX.head[0], p.z], HITBOX.head[1]);
+  const k = p.crouch ? 0.68 : 1;
+  const th = raySphere(o, d, [p.x, p.y + HITBOX.head[0] * k, p.z], HITBOX.head[1]);
   const tb = Math.min(
-    raySphere(o, d, [p.x, p.y + HITBOX.body[0], p.z], HITBOX.body[1]),
-    raySphere(o, d, [p.x, p.y + HITBOX.legs[0], p.z], HITBOX.legs[1]),
+    raySphere(o, d, [p.x, p.y + HITBOX.body[0] * k, p.z], HITBOX.body[1]),
+    raySphere(o, d, [p.x, p.y + HITBOX.legs[0] * k, p.z], HITBOX.legs[1]),
   );
   return { t: Math.min(th, tb), head: th <= tb };
 }
 
 export const aimDir = (yaw, pitch) => [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
+export const eyeHeight = (p) => (p.crouch ? PLAYER.crouchEye : PLAYER.eye);
 
 // ---------- Kollision ----------
-export function blocked(x, z, y, r = PLAYER.radius) {
-  for (const b of MAP.boxes) {
+export function blocked(x, z, y, r = PLAYER.radius, h = PLAYER.height) {
+  for (const b of BOXES) {
     const y0 = b.y || 0;
-    if (y < y0 + b.h - 0.05 && y + PLAYER.height > y0 + 0.01
+    if (y < y0 + b.h - 0.05 && y + h > y0 + 0.01
       && Math.abs(x - b.x) < b.w / 2 + r && Math.abs(z - b.z) < b.d / 2 + r) return true;
   }
   return false;
@@ -145,11 +317,22 @@ export function blocked(x, z, y, r = PLAYER.radius) {
 export function groundAt(x, z, y) {
   let g = 0;
   const r = PLAYER.radius * 0.5;
-  for (const b of MAP.boxes) {
+  for (const b of BOXES) {
     const top = (b.y || 0) + b.h;
     if (y >= top - 0.05 && top > g && Math.abs(x - b.x) < b.w / 2 + r && Math.abs(z - b.z) < b.d / 2 + r) g = top;
   }
   return g;
+}
+
+// Bewegung mit automatischem Hochsteigen von Stufen (bis 0.5 m)
+export function tryMove(p, axis, delta, h = PLAYER.height) {
+  const nx = axis === 'x' ? p.x + delta : p.x, nz = axis === 'z' ? p.z + delta : p.z;
+  if (!blocked(nx, nz, p.y, PLAYER.radius, h)) { p.x = nx; p.z = nz; return true; }
+  if (!blocked(nx, nz, p.y + 0.5, PLAYER.radius, h)) {
+    const g = groundAt(nx, nz, p.y + 0.5);
+    if (g <= p.y + 0.5) { p.x = nx; p.z = nz; p.y = g; return true; }
+  }
+  return false;
 }
 
 // ---------- Blendgranate ----------
@@ -158,7 +341,6 @@ function inBox(p, b, pad) {
   return Math.abs(p[0] - b.x) < b.w / 2 + pad && Math.abs(p[2] - b.z) < b.d / 2 + pad && p[1] > y0 - pad && p[1] < y0 + b.h + pad;
 }
 
-// Deterministische Flugbahn: Server und Browser rechnen exakt dasselbe
 export function simulateNade(o, v) {
   const p = [...o], vel = [...v], pts = [];
   const dt = 1 / 60, steps = Math.round(FLASH.fuse / 1000 / dt), pad = 0.08;
@@ -167,7 +349,7 @@ export function simulateNade(o, v) {
     vel[1] -= 20 * dt;
     for (let k = 0; k < 3; k++) p[k] += vel[k] * dt;
     if (p[1] < 0.1) { p[1] = 0.1; vel[1] *= -0.35; vel[0] *= 0.7; vel[2] *= 0.7; }
-    for (const b of MAP.boxes) {
+    for (const b of BOXES) {
       if (!inBox(p, b, pad)) continue;
       const hx = inBox([p[0], prev[1], prev[2]], b, pad);
       const hy = inBox([prev[0], p[1], prev[2]], b, pad);
@@ -184,9 +366,8 @@ export function simulateNade(o, v) {
   return pts;
 }
 
-// Wie stark wird ein Spieler geblendet? 0 = gar nicht, 1 = voll
 export function flashStrength(p, v) {
-  const e = [v.x, v.y + PLAYER.eye, v.z];
+  const e = [v.x, v.y + eyeHeight(v), v.z];
   const d = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
   const len = Math.hypot(d[0], d[1], d[2]);
   if (len > FLASH.radius || !clearLine(e, p)) return 0;

@@ -1,13 +1,13 @@
 // Spielserver: liefert die Webseite aus und steuert das Spiel per WebSocket.
-// Der Server ist Schiedsrichter: er prüft Schüsse, verwaltet Leben, Kills, Punkte und steuert die Bots.
+// Der Server ist Schiedsrichter: Schüsse, Leben, Weste, Loot, Punkte, Map-Wechsel und Bots.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import {
-  MAP, PLAYER, WEAPONS, FLASH, WIN_SCORE, RESPAWN_MS, BOTS_PER_TEAM,
-  wallDist, rayPlayer, blocked, clearLine, aimDir, simulateNade, flashStrength,
+  MAPS, setMap, PLAYER, WEAPONS, FLASH, WIN_SCORE, RESPAWN_MS, BOTS_PER_TEAM, LOOT_RESPAWN,
+  wallDist, rayPlayer, blocked, groundAt, tryMove, clearLine, aimDir, eyeHeight, simulateNade, flashStrength,
 } from './public/shared.js';
 
 const PORT = process.env.PORT || 3000;
@@ -34,8 +34,12 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server });
 const players = new Map();
 const score = { red: 0, blue: 0 };
+const teamBots = { red: true, blue: true };
 let nextId = 1;
 let roundOver = false;
+let mapIndex = 0;
+let loot = [];
+let WAYPOINTS = [];
 
 const send = (ws, m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 function broadcast(m, except) {
@@ -44,10 +48,14 @@ function broadcast(m, except) {
 }
 const pub = (p) => ({ id: p.id, name: p.name, team: p.team, bot: p.bot, x: p.x, y: p.y, z: p.z, yaw: p.yaw, w: p.w, alive: p.alive, kills: p.kills, deaths: p.deaths });
 const humans = () => [...players.values()].filter((p) => !p.bot).length;
+const lootState = () => loot.map((l) => ({ id: l.id, type: l.type, x: l.x, y: l.y, z: l.z, on: l.on }));
 function lobby() {
-  const c = { red: 0, blue: 0 };
-  for (const p of players.values()) if (!p.bot) c[p.team]++;
-  broadcast({ t: 'lobby', ...c, bots: BOTS_PER_TEAM });
+  const c = { red: 0, blue: 0, botsRed: 0, botsBlue: 0 };
+  for (const p of players.values()) {
+    if (p.bot) c[p.team === 'red' ? 'botsRed' : 'botsBlue']++;
+    else c[p.team]++;
+  }
+  broadcast({ t: 'lobby', ...c, map: mapIndex });
 }
 const r2 = (v) => Math.round(v * 100) / 100;
 const num = (v, lo, hi) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : null);
@@ -59,17 +67,30 @@ function unit(v) {
   return Number.isFinite(len) && len > 0.5 ? d.map((x) => x / len) : null;
 }
 
+// ---------- Map ----------
+function loadMap(i) {
+  mapIndex = i;
+  setMap(i);
+  const M = MAPS[i];
+  const s = M.size / 2 - 4;
+  WAYPOINTS = [];
+  for (let x = -s; x <= s; x += 4) for (let z = -s; z <= s; z += 4) if (!blocked(x, z, 0, 0.8)) WAYPOINTS.push({ x, z });
+  loot = M.loot.map(([x, z, type, y], id) => ({ id, type, x, z, y, on: true, at: 0 }));
+}
+loadMap(0);
+
+// ---------- Spieler ----------
 function newPlayer(name, team, bot = false) {
-  return { id: nextId++, name, team, bot, kills: 0, deaths: 0, lastShot: 0, w: 0, flashes: FLASH.count, blindUntil: 0, pitch: 0 };
+  return { id: nextId++, name, team, bot, kills: 0, deaths: 0, lastShot: 0, w: 0, flashes: FLASH.count, armor: 0, blindUntil: 0, pitch: 0, crouch: false, light: false };
 }
 
 function spawn(p, announce = true) {
-  const list = MAP.spawns[p.team];
+  const list = MAPS[mapIndex].spawns[p.team];
   const s = list[Math.floor(Math.random() * list.length)];
   Object.assign(p, {
-    x: s.x + (Math.random() - 0.5) * 2, y: 0, z: s.z,
-    yaw: p.team === 'red' ? Math.PI : 0, pitch: 0, hp: PLAYER.hp, alive: true,
-    flashes: FLASH.count, blindUntil: 0, wp: null, target: null,
+    x: s.x + (Math.random() - 0.5) * 1.5, y: 0, z: s.z,
+    yaw: p.team === 'red' ? Math.PI : 0, pitch: 0, hp: PLAYER.hp, armor: 0, alive: true,
+    flashes: FLASH.count, blindUntil: 0, wp: null, target: null, crouch: false,
   });
   if (announce) broadcast({ t: 'respawn', id: p.id, x: p.x, y: p.y, z: p.z, yaw: p.yaw });
 }
@@ -86,20 +107,28 @@ function kill(killer, victim, head, w) {
 
   if (score[killer.team] >= WIN_SCORE && !roundOver) {
     roundOver = true;
-    broadcast({ t: 'win', team: killer.team });
+    const next = (mapIndex + 1) % MAPS.length;
+    broadcast({ t: 'win', team: killer.team, next });
     setTimeout(() => {
       score.red = score.blue = 0;
+      loadMap(next);
       roundOver = false;
-      for (const p of players.values()) { p.kills = p.deaths = 0; spawn(p); }
-      broadcast({ t: 'reset', score });
+      for (const p of players.values()) { p.kills = p.deaths = 0; spawn(p, false); }
+      broadcast({ t: 'reset', score, map: mapIndex, players: [...players.values()].map(pub), loot: lootState() });
+      lobby();
     }, 6000);
   }
 }
 
-// Schuss auswerten (für Spieler und Bots)
+function damage(target, amount) {
+  const absorbed = Math.min(target.armor, amount * 0.5);
+  target.armor -= absorbed;
+  target.hp -= Math.round(amount - absorbed);
+}
+
 function fire(s, dirs, wi) {
   const W = WEAPONS[wi];
-  const o = [s.x, s.y + PLAYER.eye, s.z];
+  const o = [s.x, s.y + eyeHeight(s), s.z];
   const ends = [];
   const dmg = new Map();
   for (const d of dirs) {
@@ -121,19 +150,21 @@ function fire(s, dirs, wi) {
   broadcast({ t: 'shot', id: s.id, w: wi, o: o.map(r2), e: ends }, s.ws);
   for (const [target, e] of dmg) {
     if (!target.alive) continue;
-    target.hp -= Math.round(e.amount);
-    broadcast({ t: 'hit', id: target.id, by: s.id, hp: Math.max(0, target.hp), head: e.head });
+    damage(target, e.amount);
+    broadcast({ t: 'hit', id: target.id, by: s.id, hp: Math.max(0, target.hp), armor: Math.round(target.armor), head: e.head });
     if (target.hp <= 0) kill(s, target, e.head, wi);
   }
 }
 
 function throwFlash(s, d) {
-  const o = [s.x + d[0] * 0.6, s.y + PLAYER.eye + d[1] * 0.6, s.z + d[2] * 0.6];
+  const o = [s.x + d[0] * 0.6, s.y + eyeHeight(s) + d[1] * 0.6, s.z + d[2] * 0.6];
   const v = [d[0] * FLASH.speed, d[1] * FLASH.speed + 3, d[2] * FLASH.speed];
   const pts = simulateNade(o, v);
   const p = pts[pts.length - 1];
+  const map = mapIndex;
   broadcast({ t: 'nade', id: s.id, o, v });
   setTimeout(() => {
+    if (map !== mapIndex) return;
     broadcast({ t: 'bang', p });
     const now = Date.now();
     for (const b of players.values()) {
@@ -144,21 +175,62 @@ function throwFlash(s, d) {
   }, FLASH.fuse);
 }
 
+// ---------- Loot ----------
+function checkLoot(now) {
+  for (const l of loot) {
+    if (!l.on) {
+      if (now >= l.at) { l.on = true; broadcast({ t: 'loot', id: l.id, on: true }); }
+      continue;
+    }
+    for (const p of players.values()) {
+      if (!p.alive || Math.hypot(p.x - l.x, p.z - l.z) > 1.3 || Math.abs(p.y - l.y) > 1.5) continue;
+      if (l.type === 'health' && p.hp >= PLAYER.hp) continue;
+      if (l.type === 'armor' && p.armor >= 100) continue;
+      if (p.bot && (l.type === 'ammo' || l.type === 'flash')) continue;
+      if (l.type === 'flash' && p.flashes >= FLASH.max) continue;
+      if (l.type === 'health') p.hp = Math.min(PLAYER.hp, p.hp + 50);
+      if (l.type === 'armor') p.armor = Math.min(100, p.armor + 50);
+      if (l.type === 'flash') p.flashes++;
+      l.on = false;
+      l.at = now + LOOT_RESPAWN;
+      broadcast({ t: 'loot', id: l.id, on: false, by: p.id, type: l.type, hp: p.hp, armor: Math.round(p.armor), flashes: p.flashes });
+      break;
+    }
+  }
+}
+
 // ---------- Bots ----------
-const WAYPOINTS = [];
-for (let x = -36; x <= 36; x += 4) for (let z = -36; z <= 36; z += 4) if (!blocked(x, z, 0, 0.8)) WAYPOINTS.push({ x, z });
+const BOT_NAMES = { red: ['Bot Rex', 'Bot Kira', 'Bot Jax'], blue: ['Bot Max', 'Bot Nova', 'Bot Zed'] };
+function syncBots() {
+  for (const team of ['red', 'blue']) {
+    const bots = [...players.values()].filter((p) => p.bot && p.team === team);
+    const want = teamBots[team] ? BOTS_PER_TEAM : 0;
+    for (let i = bots.length; i < want; i++) {
+      const b = newPlayer(BOT_NAMES[team][i] || `Bot ${i + 1}`, team, true);
+      spawn(b, false);
+      players.set(b.id, b);
+      broadcast({ t: 'join', player: pub(b) });
+    }
+    for (const b of bots.slice(want)) {
+      players.delete(b.id);
+      broadcast({ t: 'leave', id: b.id });
+    }
+  }
+  lobby();
+}
 
 function botMove(b, mx, mz, dist) {
   const ox = b.x, oz = b.z;
-  if (!blocked(b.x + mx * dist, b.z, b.y)) b.x += mx * dist;
-  if (!blocked(b.x, b.z + mz * dist, b.y)) b.z += mz * dist;
+  tryMove(b, 'x', mx * dist);
+  tryMove(b, 'z', mz * dist);
+  b.y = groundAt(b.x, b.z, b.y + 0.05);
   return Math.hypot(b.x - ox, b.z - oz);
 }
 
 function pickWaypoint(b, now) {
   const eye = [b.x, b.y + 1, b.z];
   const forward = b.team === 'red' ? 1 : -1;
-  const push = Math.random() < 0.6; // meistens Richtung Gegner
+  const push = Math.random() < 0.6;
   const options = WAYPOINTS.filter((w) => {
     const d = Math.hypot(w.x - b.x, w.z - b.z);
     if (d < 4 || d > 28) return false;
@@ -174,12 +246,13 @@ function botThink(b, dt, now) {
   if (!b.alive) return;
   const blind = now < b.blindUntil;
   const eye = [b.x, b.y + PLAYER.eye, b.z];
-  let target = null, td = 45;
+  const sight = MAPS[mapIndex].theme.dark ? 22 : 45;
+  let target = null, td = sight;
   if (!blind) {
     for (const p of players.values()) {
       if (!p.alive || p.team === b.team) continue;
       const d = Math.hypot(p.x - b.x, p.z - b.z);
-      if (d < td && clearLine(eye, [p.x, p.y + 1.3, p.z])) { target = p; td = d; }
+      if (d < td && clearLine(eye, [p.x, p.y + (p.crouch ? 0.9 : 1.3), p.z])) { target = p; td = d; }
     }
   }
 
@@ -187,7 +260,7 @@ function botThink(b, dt, now) {
     if (b.target !== target.id) { b.target = target.id; b.reactAt = now + 350 + Math.random() * 450; }
     const dx = target.x - b.x, dz = target.z - b.z;
     b.yaw = Math.atan2(-dx, -dz);
-    b.pitch = Math.atan2(target.y + 1.2 - (b.y + PLAYER.eye), Math.hypot(dx, dz));
+    b.pitch = Math.atan2(target.y + (target.crouch ? 0.8 : 1.2) - (b.y + PLAYER.eye), Math.hypot(dx, dz));
     if (!(now < b.strafeUntil)) { b.strafe = Math.random() < 0.5 ? -1 : 1; b.strafeUntil = now + 500 + Math.random() * 1000; }
     const fwd = td > 20 ? 1 : td < 8 ? -0.6 : 0;
     const mx = Math.cos(b.yaw) * b.strafe - Math.sin(b.yaw) * fwd;
@@ -196,7 +269,7 @@ function botThink(b, dt, now) {
     if (botMove(b, mx / l, mz / l, PLAYER.speed * 0.55 * dt) < 0.001) b.strafe *= -1;
     if (now >= b.reactAt && now >= (b.pauseUntil || 0) && now - b.lastShot >= WEAPONS[0].interval * 1.6 && !roundOver) {
       b.lastShot = now;
-      const err = 0.03 + td * 0.0012;
+      const err = 0.03 + td * 0.0012 + (target.crouch ? 0.01 : 0);
       fire(b, [aimDir(b.yaw + (Math.random() - 0.5) * err * 2, b.pitch + (Math.random() - 0.5) * err * 2)], 0);
       b.burst = (b.burst || 0) + 1;
       if (b.burst >= 4 + Math.floor(Math.random() * 4)) { b.burst = 0; b.pauseUntil = now + 500 + Math.random() * 600; }
@@ -209,15 +282,6 @@ function botThink(b, dt, now) {
     b.pitch = 0;
     const speed = PLAYER.speed * (blind ? 0.3 : 0.75);
     if (botMove(b, dx / l, dz / l, speed * dt) < 0.001) pickWaypoint(b, now);
-  }
-}
-
-const BOT_NAMES = { red: ['Bot Rex', 'Bot Kira'], blue: ['Bot Max', 'Bot Nova'] };
-for (const team of ['red', 'blue']) {
-  for (let i = 0; i < BOTS_PER_TEAM; i++) {
-    const b = newPlayer(BOT_NAMES[team][i] || `Bot ${i + 1}`, team, true);
-    spawn(b, false);
-    players.set(b.id, b);
   }
 }
 
@@ -239,19 +303,20 @@ wss.on('connection', (ws) => {
       me.ws = ws;
       spawn(me, false);
       players.set(me.id, me);
-      send(ws, { t: 'welcome', id: me.id, players: [...players.values()].map(pub), score });
+      send(ws, { t: 'welcome', id: me.id, players: [...players.values()].map(pub), score, map: mapIndex, loot: lootState(), bots: teamBots });
       broadcast({ t: 'join', player: pub(me) }, ws);
-      lobby();
+      if (m.bots === false && teamBots[team]) { teamBots[team] = false; syncBots(); broadcast({ t: 'bots', team, on: false, by: me.id }); }
+      else lobby();
       return;
     }
     if (!me) return;
 
     if (m.t === 'state' && me.alive) {
-      const h = MAP.size / 2;
-      const x = num(m.x, -h, h), y = num(m.y, 0, 10), z = num(m.z, -h, h);
+      const h = MAPS[mapIndex].size / 2;
+      const x = num(m.x, -h, h), y = num(m.y, 0, 20), z = num(m.z, -h, h);
       const yaw = num(m.yaw, -1e6, 1e6), pitch = num(m.pitch, -1.6, 1.6);
       if (x === null || y === null || z === null || yaw === null || pitch === null) return;
-      Object.assign(me, { x, y, z, yaw, pitch });
+      Object.assign(me, { x, y, z, yaw, pitch, crouch: !!m.c, light: !!m.f });
       if (Number.isInteger(m.w) && WEAPONS[m.w]) me.w = m.w;
       return;
     }
@@ -274,6 +339,13 @@ wss.on('connection', (ws) => {
       if (!d || !me.alive || me.flashes <= 0 || roundOver) return;
       me.flashes--;
       throwFlash(me, d);
+      return;
+    }
+
+    if (m.t === 'bots' && typeof m.on === 'boolean' && teamBots[me.team] !== m.on) {
+      teamBots[me.team] = m.on;
+      syncBots();
+      broadcast({ t: 'bots', team: me.team, on: m.on, by: me.id });
     }
   });
 
@@ -281,23 +353,31 @@ wss.on('connection', (ws) => {
     if (!me) return;
     players.delete(me.id);
     broadcast({ t: 'leave', id: me.id });
-    lobby();
+    // Wenn ein Team keine echten Spieler mehr hat, kommen seine Bots zurück
+    if (![...players.values()].some((p) => !p.bot && p.team === me.team) && !teamBots[me.team]) {
+      teamBots[me.team] = true;
+      syncBots();
+    } else lobby();
   });
 });
 
-// Spieltakt: Bots denken und Positionen gehen 20x pro Sekunde an alle.
-// Ohne echte Spieler ruht alles (spart Rechenzeit).
+syncBots();
+
+// Spieltakt 20x pro Sekunde. Ohne echte Spieler ruht alles.
 let last = Date.now();
 setInterval(() => {
   const now = Date.now();
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (!humans()) return;
-  if (!roundOver) for (const p of players.values()) if (p.bot) botThink(p, dt, now);
-  broadcast({ t: 'snap', p: [...players.values()].map((p) => [p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), p.w]) });
+  if (!roundOver) {
+    const dark = !!MAPS[mapIndex].theme.dark;
+    for (const p of players.values()) if (p.bot) { botThink(p, dt, now); p.light = dark; }
+    checkLoot(now);
+  }
+  broadcast({ t: 'snap', p: [...players.values()].map((p) => [p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), p.w, (p.crouch ? 1 : 0) | (p.light ? 2 : 0)]) });
 }, 50);
 
-// Tote Verbindungen aufräumen
 setInterval(() => {
   for (const c of wss.clients) {
     if (!c.isAlive) { c.terminate(); continue; }

@@ -21,26 +21,36 @@
 
   <div id="menu" class="screen dim hidden">
     <h1>ARENA</h1>
+    <p id="menuMap" class="mapname"></p>
     <input id="name" maxlength="16" placeholder="Dein Name" autocomplete="off">
+    <label class="check"><input type="checkbox" id="botsOwn" checked> Bots in meinem Team</label>
     <p>Team wählen</p>
     <div class="teams">
       <button id="joinRed" class="team red">TEAM ROT<span id="cRed">0 Spieler</span></button>
       <button id="joinBlue" class="team blue">TEAM BLAU<span id="cBlue">0 Spieler</span></button>
     </div>
-    <p class="help">
-      WASD laufen · Shift sprinten · Leertaste springen · Maus oder Pfeiltasten umsehen<br>
-      Linksklick schießen · Rechtsklick zoomen (Scharfschütze) · 1/2/3 oder Mausrad Waffe wechseln<br>
-      G Blendgranate · R nachladen · Tab Punkte · ESC Maus frei
-    </p>
+    <table class="help">
+      <tr><td>WASD</td><td>laufen</td><td>Shift</td><td>sprinten</td><td>Leertaste</td><td>springen</td></tr>
+      <tr><td>C</td><td>ducken</td><td>Maus / Pfeiltasten</td><td>umsehen</td><td>1 2 3 / Mausrad</td><td>Waffe</td></tr>
+      <tr><td>Linksklick / J</td><td>schießen</td><td>Rechtsklick / K</td><td>zielen / Zielfernrohr</td><td>R</td><td>nachladen</td></tr>
+      <tr><td>G</td><td>Blendgranate</td><td>Q</td><td>Echo (Röntgen)</td><td>F</td><td>Taschenlampe</td></tr>
+      <tr><td>B</td><td>Bots im Team an/aus</td><td>Tab</td><td>Punkte</td><td>ESC</td><td>Maus frei</td></tr>
+    </table>
   </div>
 
   <div id="hud" class="hidden">
     <div id="crosshair"></div>
     <div id="scope"></div>
+    <div id="mapLabel"></div>
     <div id="score"><span class="r" id="sRed">0</span><small id="goal"></small><span class="b" id="sBlue">0</span></div>
     <div id="feed"></div>
-    <div id="hpwrap"><div id="hp"></div><span id="hpText">100</span></div>
+    <div id="vitals">
+      <div class="bar"><div id="armor"></div><span id="armorText">0</span></div>
+      <div class="bar"><div id="hp"></div><span id="hpText">100</span></div>
+      <div id="status"></div>
+    </div>
     <div id="weapons"></div>
+    <div id="toast"></div>
     <div id="hint">Klicken = Maussteuerung · Pfeiltasten = umsehen</div>
     <div id="dmg"></div>
     <div id="flash"></div>
@@ -57,7 +67,7 @@
     </div>
   </div>
 
-  <div id="win" class="screen dim hidden"><h1 id="winText"></h1><p>Neue Runde startet gleich …</p></div>
+  <div id="win" class="screen dim hidden"><h1 id="winText"></h1><p id="winNext">Neue Runde startet gleich …</p></div>
   <div id="board" class="hidden">
     <table>
       <thead><tr><th>Name</th><th>Team</th><th>Kills</th><th>Tode</th></tr></thead>
