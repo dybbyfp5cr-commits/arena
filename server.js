@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import {
   MAPS, setMap, PLAYER, WEAPONS, FLASH, WIN_SCORE, RESPAWN_MS, BOTS_PER_TEAM, LOOT_RESPAWN,
+  ROUND_MS, CARRIERS, SHOP, DIFFICULTY, BOT_WEAPON,
   wallDist, rayPlayer, blocked, groundAt, tryMove, clearLine, aimDir, eyeHeight, simulateNade, flashStrength,
 } from './public/shared.js';
 
@@ -37,7 +38,10 @@ const score = { red: 0, blue: 0 };
 const teamBots = { red: true, blue: true };
 let nextId = 1;
 let roundOver = false;
+let roundEnd = 0; // Zeitpunkt, an dem die Runde endet
+let difficulty = 1;
 let mapIndex = 0;
+const votes = new Map(); // WebSocket -> Map-Index (auch aus dem Hauptmenü)
 let loot = [];
 let WAYPOINTS = [];
 
@@ -55,7 +59,17 @@ function lobby() {
     if (p.bot) c[p.team === 'red' ? 'botsRed' : 'botsBlue']++;
     else c[p.team]++;
   }
-  broadcast({ t: 'lobby', ...c, map: mapIndex });
+  const counts = MAPS.map(() => 0);
+  for (const v of votes.values()) counts[v]++;
+  const running = humans() > 0 && !roundOver;
+  broadcast({ t: 'lobby', ...c, map: mapIndex, running, left: running ? roundEnd - Date.now() : 0, votes: counts, diff: difficulty });
+}
+function voteWinner(fallback) {
+  const counts = MAPS.map(() => 0);
+  for (const v of votes.values()) counts[v]++;
+  let best = fallback;
+  counts.forEach((n, i) => { if (n > counts[best]) best = i; });
+  return best;
 }
 const r2 = (v) => Math.round(v * 100) / 100;
 const num = (v, lo, hi) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : null);
@@ -80,17 +94,28 @@ function loadMap(i) {
 loadMap(0);
 
 // ---------- Spieler ----------
-function newPlayer(name, team, bot = false) {
-  return { id: nextId++, name, team, bot, kills: 0, deaths: 0, lastShot: 0, w: 0, flashes: FLASH.count, armor: 0, blindUntil: 0, pitch: 0, crouch: false, light: false };
+function newPlayer(name, team, bot = false, kit = { primary: -1, carrier: 0, medkits: 0, flashUp: 0 }) {
+  return { id: nextId++, name, team, bot, kit, kills: 0, deaths: 0, lastShot: 0, w: bot ? BOT_WEAPON : kit.primary > 0 ? kit.primary : 0, flashes: FLASH.count, armor: 0, medkits: 0, blindUntil: 0, pitch: 0, crouch: false, light: false };
 }
+// Loadout aus dem Menü prüfen (Münzen verwaltet der Browser)
+function readKit(m) {
+  const int = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
+  return {
+    primary: int(m.primary, 1, WEAPONS.length - 1, -1),
+    carrier: int(m.carrier, 0, CARRIERS.length - 1, 0),
+    medkits: int(m.medkits, 0, SHOP.medkit.max, 0),
+    flashUp: int(m.flashUp, 0, SHOP.flashUp.max, 0),
+  };
+}
+const allowed = (p, w) => (p.bot ? w === BOT_WEAPON : w === 0 || w === p.kit.primary);
 
 function spawn(p, announce = true) {
   const list = MAPS[mapIndex].spawns[p.team];
   const s = list[Math.floor(Math.random() * list.length)];
   Object.assign(p, {
     x: s.x + (Math.random() - 0.5) * 1.5, y: 0, z: s.z,
-    yaw: p.team === 'red' ? Math.PI : 0, pitch: 0, hp: PLAYER.hp, armor: 0, alive: true,
-    flashes: FLASH.count, blindUntil: 0, wp: null, target: null, crouch: false,
+    yaw: p.team === 'red' ? Math.PI : 0, pitch: 0, hp: PLAYER.hp, armor: CARRIERS[p.kit.carrier].armor, alive: true,
+    flashes: FLASH.count + p.kit.flashUp, medkits: p.kit.medkits, blindUntil: 0, wp: null, target: null, crouch: false,
   });
   if (announce) broadcast({ t: 'respawn', id: p.id, x: p.x, y: p.y, z: p.z, yaw: p.yaw });
 }
@@ -105,42 +130,36 @@ function kill(killer, victim, head, w) {
     if (players.has(victim.id) && !victim.alive && !roundOver) spawn(victim);
   }, RESPAWN_MS);
 
-  if (score[killer.team] >= WIN_SCORE && !roundOver) {
-    roundOver = true;
-    const next = (mapIndex + 1) % MAPS.length;
-    broadcast({ t: 'win', team: killer.team, next });
-    setTimeout(() => startRound(next), 6000);
-  }
+  if (score[killer.team] >= WIN_SCORE) endRound();
 }
 
-// Neue Runde auf einer Map starten (nach Sieg oder Abstimmung)
+// ---------- Runden ----------
+// Erste Person betritt ein leeres Spiel: Map aus der Abstimmung laden, 5-Minuten-Uhr starten
 function startRound(i) {
   score.red = score.blue = 0;
   loadMap(i);
   roundOver = false;
+  roundEnd = Date.now() + ROUND_MS;
   votes.clear();
   for (const p of players.values()) { p.kills = p.deaths = 0; spawn(p, false); }
-  broadcast({ t: 'reset', score, map: mapIndex, players: [...players.values()].map(pub), loot: lootState() });
-  sendVotes();
-  lobby();
 }
 
-// ---------- Map-Abstimmung ----------
-const votes = new Map(); // Spieler-ID -> Map-Index
-function sendVotes() {
-  const counts = MAPS.map(() => 0);
-  for (const v of votes.values()) counts[v]++;
-  broadcast({ t: 'votes', counts, total: humans() });
-  return counts;
-}
-function vote(p, i) {
-  if (roundOver || !Number.isInteger(i) || !MAPS[i] || i === mapIndex) return;
-  votes.set(p.id, i);
-  const counts = sendVotes();
-  if (counts[i] > humans() / 2) {
-    broadcast({ t: 'voted', map: i });
-    startRound(i);
-  }
+// Zeit abgelaufen oder Punktelimit erreicht: Ergebnis zeigen, danach alle zurück ins Hauptmenü
+function endRound() {
+  if (roundOver) return;
+  roundOver = true;
+  const winner = score.red > score.blue ? 'red' : score.blue > score.red ? 'blue' : null;
+  broadcast({ t: 'roundEnd', winner, score, players: [...players.values()].map(pub) });
+  setTimeout(() => {
+    for (const p of [...players.values()]) {
+      players.delete(p.id);
+      if (p.ws) { p.ws.me = null; send(p.ws, { t: 'menu' }); }
+    }
+    teamBots.red = teamBots.blue = true;
+    score.red = score.blue = 0;
+    roundOver = false;
+    syncBots();
+  }, 7000);
 }
 
 function damage(target, amount) {
@@ -210,7 +229,7 @@ function checkLoot(now) {
       if (l.type === 'health' && p.hp >= PLAYER.hp) continue;
       if (l.type === 'armor' && p.armor >= 100) continue;
       if (p.bot && (l.type === 'ammo' || l.type === 'flash')) continue;
-      if (l.type === 'flash' && p.flashes >= FLASH.max) continue;
+      if (l.type === 'flash' && p.flashes >= FLASH.max + p.kit.flashUp) continue;
       if (l.type === 'health') p.hp = Math.min(PLAYER.hp, p.hp + 50);
       if (l.type === 'armor') p.armor = Math.min(100, p.armor + 50);
       if (l.type === 'flash') p.flashes++;
@@ -269,7 +288,8 @@ function botThink(b, dt, now) {
   if (!b.alive) return;
   const blind = now < b.blindUntil;
   const eye = [b.x, b.y + PLAYER.eye, b.z];
-  const sight = MAPS[mapIndex].theme.dark ? 22 : 45;
+  const D = DIFFICULTY[difficulty];
+  const sight = MAPS[mapIndex].theme.dark ? D.sight * 0.5 : D.sight;
   let target = null, td = sight;
   if (!blind) {
     for (const p of players.values()) {
@@ -280,7 +300,7 @@ function botThink(b, dt, now) {
   }
 
   if (target) {
-    if (b.target !== target.id) { b.target = target.id; b.reactAt = now + 350 + Math.random() * 450; }
+    if (b.target !== target.id) { b.target = target.id; b.reactAt = now + D.react[0] + Math.random() * (D.react[1] - D.react[0]); }
     const dx = target.x - b.x, dz = target.z - b.z;
     b.yaw = Math.atan2(-dx, -dz);
     b.pitch = Math.atan2(target.y + (target.crouch ? 0.8 : 1.2) - (b.y + PLAYER.eye), Math.hypot(dx, dz));
@@ -290,10 +310,10 @@ function botThink(b, dt, now) {
     const mz = -Math.sin(b.yaw) * b.strafe - Math.cos(b.yaw) * fwd;
     const l = Math.hypot(mx, mz) || 1;
     if (botMove(b, mx / l, mz / l, PLAYER.speed * 0.55 * dt) < 0.001) b.strafe *= -1;
-    if (now >= b.reactAt && now >= (b.pauseUntil || 0) && now - b.lastShot >= WEAPONS[0].interval * 1.6 && !roundOver) {
+    if (now >= b.reactAt && now >= (b.pauseUntil || 0) && now - b.lastShot >= WEAPONS[BOT_WEAPON].interval * D.rate && !roundOver) {
       b.lastShot = now;
-      const err = 0.03 + td * 0.0012 + (target.crouch ? 0.01 : 0);
-      fire(b, [aimDir(b.yaw + (Math.random() - 0.5) * err * 2, b.pitch + (Math.random() - 0.5) * err * 2)], 0);
+      const err = (0.03 + td * 0.0012 + (target.crouch ? 0.01 : 0)) * D.err;
+      fire(b, [aimDir(b.yaw + (Math.random() - 0.5) * err * 2, b.pitch + (Math.random() - 0.5) * err * 2)], BOT_WEAPON);
       b.burst = (b.burst || 0) + 1;
       if (b.burst >= 4 + Math.floor(Math.random() * 4)) { b.burst = 0; b.pauseUntil = now + 500 + Math.random() * 600; }
     }
@@ -312,28 +332,42 @@ function botThink(b, dt, now) {
 wss.on('connection', (ws) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
+  ws.me = null;
   lobby();
-  let me = null;
 
   ws.on('message', (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    let me = ws.me;
+
+    // Aus dem Hauptmenü: Map-Stimme und Bot-Schwierigkeit (gilt für beide Teams)
+    if (m.t === 'vote' && Number.isInteger(m.map) && MAPS[m.map]) { votes.set(ws, m.map); lobby(); return; }
+    if (m.t === 'diff' && Number.isInteger(m.d) && DIFFICULTY[m.d]) { difficulty = m.d; lobby(); return; }
 
     if (m.t === 'join' && !me) {
+      if (roundOver) return send(ws, { t: 'menu' });
       const team = m.team === 'blue' ? 'blue' : 'red';
       const name = String(m.name || '').trim().slice(0, 16) || 'Spieler';
-      me = newPlayer(name, team);
+      if (!humans()) startRound(voteWinner(mapIndex));
+      me = ws.me = newPlayer(name, team, false, readKit(m));
       me.ws = ws;
       spawn(me, false);
       players.set(me.id, me);
-      send(ws, { t: 'welcome', id: me.id, players: [...players.values()].map(pub), score, map: mapIndex, loot: lootState(), bots: teamBots });
+      send(ws, { t: 'welcome', id: me.id, players: [...players.values()].map(pub), score, map: mapIndex, loot: lootState(), bots: teamBots, left: roundEnd - Date.now(), flashes: me.flashes, medkits: me.medkits, armor: me.armor });
       broadcast({ t: 'join', player: pub(me) }, ws);
-      sendVotes();
       if (m.bots === false && teamBots[team]) { teamBots[team] = false; syncBots(); broadcast({ t: 'bots', team, on: false, by: me.id }); }
       else lobby();
       return;
     }
     if (!me) return;
+
+    if (m.t === 'heal') {
+      if (!me.alive || me.medkits <= 0 || me.hp >= PLAYER.hp) return;
+      me.medkits--;
+      me.hp = Math.min(PLAYER.hp, me.hp + 50);
+      broadcast({ t: 'heal', id: me.id, hp: me.hp, medkits: me.medkits });
+      return;
+    }
 
     if (m.t === 'state' && me.alive) {
       const h = MAPS[mapIndex].size / 2;
@@ -341,14 +375,14 @@ wss.on('connection', (ws) => {
       const yaw = num(m.yaw, -1e6, 1e6), pitch = num(m.pitch, -1.6, 1.6);
       if (x === null || y === null || z === null || yaw === null || pitch === null) return;
       Object.assign(me, { x, y, z, yaw, pitch, crouch: !!m.c, light: !!m.f });
-      if (Number.isInteger(m.w) && WEAPONS[m.w]) me.w = m.w;
+      if (Number.isInteger(m.w) && WEAPONS[m.w] && allowed(me, m.w)) me.w = m.w;
       return;
     }
 
     if (m.t === 'shoot') {
       const W = Number.isInteger(m.w) ? WEAPONS[m.w] : null;
       const now = Date.now();
-      if (!W || !me.alive || roundOver || now - me.lastShot < W.interval - 40) return;
+      if (!W || !allowed(me, m.w) || !me.alive || roundOver || now - me.lastShot < W.interval - 40) return;
       if (!Array.isArray(m.d) || m.d.length < 1 || m.d.length > W.pellets) return;
       const dirs = m.d.map(unit);
       if (dirs.some((d) => !d)) return;
@@ -366,8 +400,6 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (m.t === 'vote') { vote(me, m.map); return; }
-
     if (m.t === 'bots' && typeof m.on === 'boolean' && teamBots[me.team] !== m.on) {
       teamBots[me.team] = m.on;
       syncBots();
@@ -376,11 +408,11 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    if (!me) return;
+    votes.delete(ws);
+    const me = ws.me;
+    if (!me) return lobby();
     players.delete(me.id);
-    votes.delete(me.id);
     broadcast({ t: 'leave', id: me.id });
-    sendVotes();
     // Wenn ein Team keine echten Spieler mehr hat, kommen seine Bots zurück
     if (![...players.values()].some((p) => !p.bot && p.team === me.team) && !teamBots[me.team]) {
       teamBots[me.team] = true;
@@ -398,6 +430,7 @@ setInterval(() => {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (!humans()) return;
+  if (!roundOver && now >= roundEnd) endRound();
   if (!roundOver) {
     const dark = !!MAPS[mapIndex].theme.dark;
     for (const p of players.values()) if (p.bot) { botThink(p, dt, now); p.light = dark; }
