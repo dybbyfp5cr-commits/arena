@@ -65,7 +65,7 @@ let lobbyState = { map: 0, running: false, left: 0, at: 0, votes: MAPS.map(() =>
 // Fahrzeuge: id -> { v, mesh, turret, barrel, tx, ty, tz, tyaw, ttyaw, ttp }
 const vehs = new Map();
 let myVeh = null, rocketQueued = false;
-const drive = { speed: 0, yaw: 0, lastRocket: 0, mg: 100, mgReady: 0 };
+const drive = { vF: 0, vL: 0, vy: 0, yawRate: 0, steer: 0, acc: 0, land: 0, yaw: 0, lastRocket: 0, mg: 100, mgReady: 0 };
 
 // ---------- Renderer & Licht ----------
 const MAX_RATIO = Math.min(devicePixelRatio, 1.5);
@@ -82,7 +82,7 @@ document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color();
 scene.fog = new THREE.Fog(0xffffff, 50, 150);
-const camera = new THREE.PerspectiveCamera(FOV, innerWidth / innerHeight, 0.05, 400);
+const camera = new THREE.PerspectiveCamera(FOV, innerWidth / innerHeight, 0.05, 700);
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
@@ -108,7 +108,7 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 const sky = new Sky();
-sky.scale.setScalar(350);
+sky.scale.setScalar(600);
 Object.assign(sky.material.uniforms.turbidity, { value: 6 });
 sky.material.uniforms.rayleigh.value = 1.4;
 sky.material.uniforms.mieCoefficient.value = 0.004;
@@ -145,12 +145,12 @@ const ground = new THREE.Mesh(FLAT_GEO, GROUND_MAT);
 ground.receiveShadow = true;
 // Höhenfeld als Gelände (Berge): Farbe nach Höhe – Weg, Gras, Fels, Schnee
 function terrainGeo(M) {
-  const seg = 120, g = new THREE.PlaneGeometry(M.size, M.size, seg, seg).rotateX(-Math.PI / 2);
+  const seg = M.size > 200 ? 200 : 120, b = M.theme.bands || [3.2, 10, 17], g = new THREE.PlaneGeometry(M.size, M.size, seg, seg).rotateX(-Math.PI / 2);
   const pos = g.attributes.position, col = new Float32Array(pos.count * 3), c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const h = M.height(pos.getX(i), pos.getZ(i));
     pos.setY(i, h);
-    c.setHex(h < 3.2 ? 0x9a8a62 : h < 10 ? 0x5f7d3e : h < 17 ? 0x7c776e : 0xe9eef2);
+    c.setHex(h < b[0] ? 0x9a8a62 : h < b[1] ? 0x5f7d3e : h < b[2] ? 0x7c776e : 0xe9eef2);
     c.toArray(col, i * 3);
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -869,6 +869,12 @@ const VEH_MAT = {
   dark: new THREE.MeshStandardMaterial({ color: 0x23262a, roughness: 0.9 }),
   glass: new THREE.MeshStandardMaterial({ color: 0x9fb8c8, metalness: 0.4, roughness: 0.2 }),
   wreck: new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 1 }),
+  tire: new THREE.MeshStandardMaterial({ color: 0x18191b, roughness: 0.95 }),
+  metal: new THREE.MeshStandardMaterial({ color: 0x5b5f63, metalness: 0.6, roughness: 0.45 }),
+  hub: new THREE.MeshStandardMaterial({ color: 0x8a8d90, metalness: 0.5, roughness: 0.5 }),
+  olive: new THREE.MeshStandardMaterial({ color: 0x4d5236, roughness: 0.9 }),
+  light: new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 3.8, 3) }),
+  tail: new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.2, 0.1) }),
 };
 const WHEEL_GEO = new THREE.CylinderGeometry(0.45, 0.45, 0.35, 12).rotateZ(Math.PI / 2);
 const BOOM_GEO = new THREE.SphereGeometry(1, 12, 10);
@@ -882,35 +888,125 @@ function boxMesh(w, h, d, mat, x, y, z, parent) {
   parent.add(m);
   return m;
 }
+// Zylinder: Achse 'x' (Rad), 'z' (Rohr) oder 'y'
+function cyl(r, len, mat, x, y, z, parent, axis = 'y', seg = 14, r2 = r) {
+  const g = new THREE.CylinderGeometry(r2, r, len, seg);
+  if (axis === 'x') g.rotateZ(Math.PI / 2);
+  if (axis === 'z') g.rotateX(Math.PI / 2);
+  const m = new THREE.Mesh(g, mat);
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  parent.add(m);
+  return m;
+}
+// Rad: Lenk-Gelenk (pivot) -> drehender Teil (spin) mit Reifen, Felge, Nabe
+function makeWheel(parent, x, z, r, width, steer, list) {
+  const pivot = new THREE.Group(), spin = new THREE.Group();
+  pivot.position.set(x, r, z);
+  pivot.add(spin);
+  parent.add(pivot);
+  const out = Math.sign(x) * width * 0.5;
+  cyl(r, width, VEH_MAT.tire, 0, 0, 0, spin, 'x', 16);
+  cyl(r * 0.62, width + 0.04, VEH_MAT.metal, 0, 0, 0, spin, 'x', 10);
+  cyl(r * 0.22, 0.1, VEH_MAT.hub, out + Math.sign(x) * 0.03, 0, 0, spin, 'x', 8);
+  boxMesh(0.06, r * 1.1, 0.12, VEH_MAT.hub, out, 0, 0, spin); // Speiche, damit man das Drehen sieht
+  list.push({ pivot, spin, x, z, r, steer, off: 0 });
+}
 function makeVehicle(v) {
-  const root = new THREE.Group(), body = new THREE.Group();
-  root.add(body);
-  const M = VEH_MAT[v.team];
+  // root: Position + Gierwinkel · chassis: Geländeneigung (Räder, Ketten) · body: gefedert (Aufbau, Turm)
+  const root = new THREE.Group(), chassis = new THREE.Group(), body = new THREE.Group();
+  root.add(chassis);
+  chassis.add(body);
+  const M = VEH_MAT[v.team], D = VEH_MAT.dark, X = VEH_MAT.metal;
   const turret = new THREE.Group(), barrel = new THREE.Group();
+  const wheels = [];
   if (v.type === 'jeep') {
-    boxMesh(2.2, 0.7, 4.2, M, 0, 0.75, 0, body);
-    boxMesh(2.0, 0.6, 0.08, VEH_MAT.glass, 0, 1.4, -0.5, body);
-    boxMesh(0.1, 0.9, 0.1, VEH_MAT.dark, -1, 1.55, 1, body);
-    boxMesh(0.1, 0.9, 0.1, VEH_MAT.dark, 1, 1.55, 1, body);
-    boxMesh(2.1, 0.1, 0.1, VEH_MAT.dark, 0, 2, 1, body);
-    for (const [x, z] of [[-1.1, -1.35], [1.1, -1.35], [-1.1, 1.35], [1.1, 1.35]]) {
-      const w = new THREE.Mesh(WHEEL_GEO, VEH_MAT.dark);
-      w.position.set(x, 0.45, z);
-      body.add(w);
+    for (const [x, z] of [[-1.02, -1.35], [1.02, -1.35], [-1.02, 1.35], [1.02, 1.35]]) makeWheel(chassis, x, z, 0.45, 0.34, z < 0, wheels);
+    boxMesh(1.5, 0.18, 3.9, D, 0, 0.62, 0, body); // Rahmen
+    boxMesh(1.8, 0.55, 2.3, M, 0, 1.05, 0.75, body); // Wanne hinten
+    boxMesh(1.75, 0.5, 1.45, M, 0, 1.05, -1.3, body); // Motorhaube
+    boxMesh(1.6, 0.06, 1.3, X, 0, 1.33, -1.3, body); // Haubenblech
+    boxMesh(1.45, 0.5, 0.08, D, 0, 1.02, -2.04, body); // Kühlergrill
+    for (let i = -3; i <= 3; i++) boxMesh(0.05, 0.4, 0.04, X, i * 0.18, 1.02, -2.09, body);
+    for (const sx of [-1, 1]) {
+      const hl = cyl(0.12, 0.08, VEH_MAT.light, sx * 0.58, 1.12, -2.1, body, 'z', 12);
+      hl.castShadow = false;
+      boxMesh(0.42, 0.1, 1.15, M, sx * 1.0, 0.98, -1.35, body); // Kotflügel vorne
+      boxMesh(0.42, 0.1, 1.05, M, sx * 1.0, 0.98, 1.35, body); // Kotflügel hinten
+      boxMesh(0.5, 0.55, 0.5, D, sx * 0.45, 1.45, 0.05, body); // Sitze
+      boxMesh(0.5, 0.65, 0.12, D, sx * 0.45, 1.75, 0.33, body);
+      boxMesh(0.08, 1.0, 0.08, D, sx * 0.85, 1.85, 0.95, body); // Überrollbügel
+      boxMesh(0.06, 0.06, 0.06, VEH_MAT.tail, sx * 0.75, 1.1, 1.92, body); // Rücklichter
     }
+    boxMesh(1.78, 0.08, 0.08, D, 0, 2.35, 0.95, body);
+    boxMesh(0.08, 0.08, 1.2, D, -0.85, 2.35, 0.4, body);
+    boxMesh(0.08, 0.08, 1.2, D, 0.85, 2.35, 0.4, body);
+    boxMesh(1.7, 0.5, 0.5, D, 0, 1.45, 1.45, body); // Rückbank
+    boxMesh(1.75, 0.7, 0.05, VEH_MAT.glass, 0, 1.72, -0.58, body); // Windschutzscheibe
+    boxMesh(1.85, 0.07, 0.09, D, 0, 2.08, -0.58, body);
+    const sw = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.025, 6, 16), D);
+    sw.position.set(-0.45, 1.6, -0.35);
+    sw.rotation.x = -0.9;
+    body.add(sw);
+    boxMesh(1.0, 0.55, 0.05, X, 0, 1.2, -0.55, body); // Armaturenbrett
+    boxMesh(2.1, 0.16, 0.2, D, 0, 0.75, -2.15, body); // Stoßstangen
+    boxMesh(1.9, 0.16, 0.18, D, 0, 0.78, 2.0, body);
+    const spare = cyl(0.42, 0.28, VEH_MAT.tire, 0, 1.35, 2.12, body, 'z', 16); // Reserverad
+    cyl(0.25, 0.3, X, 0, 0, 0, spare, 'y', 10);
+    boxMesh(0.25, 0.42, 0.35, VEH_MAT.olive, 0.7, 1.55, 1.6, body); // Kanister
+    cyl(0.015, 1.8, D, -0.8, 2.2, 1.6, body, 'y', 4); // Antenne
   } else {
-    boxMesh(3.2, 1.0, 6.2, M, 0, 0.95, 0, body);
-    boxMesh(0.7, 0.9, 6.5, VEH_MAT.dark, -1.6, 0.45, 0, body);
-    boxMesh(0.7, 0.9, 6.5, VEH_MAT.dark, 1.6, 0.45, 0, body);
-    turret.position.set(0, 1.45, 0.3);
+    // Laufwerk: Ketten mit sichtbaren Laufrollen, Antriebs- und Leitrad
+    for (const sx of [-1, 1]) {
+      const x = sx * 1.35;
+      for (let i = 0; i < 6; i++) makeWheel(chassis, x, -2.3 + i * 0.92, 0.38, 0.6, false, wheels);
+      for (const [z, r] of [[-3.0, 0.42], [3.0, 0.36]]) makeWheel(chassis, x, z, r, 0.55, false, wheels);
+      wheels.at(-2).y0 = 0.25; wheels.at(-1).y0 = 0.25; // Antriebs-/Leitrad etwas höher
+      boxMesh(0.72, 0.1, 6.0, VEH_MAT.tire, x, 0.92, 0, chassis); // Kette oben
+      boxMesh(0.72, 0.1, 5.0, VEH_MAT.tire, x, 0.04, 0, chassis); // Kette unten
+      for (const sz of [-1, 1]) {
+        const e = boxMesh(0.72, 0.1, 1.15, VEH_MAT.tire, x, 0.42, sz * 2.95, chassis);
+        e.rotation.x = sz * 1.05;
+      }
+      for (let i = 0; i < 5; i++) cyl(0.08, 0.1, D, x, 1.0, -2.0 + i, chassis, 'x', 6); // Stützrollen
+      boxMesh(0.06, 0.55, 5.6, M, sx * 1.76, 1.05, 0.1, body); // Kettenschürze
+    }
+    boxMesh(2.5, 0.75, 6.0, M, 0, 0.85, 0, body); // Wanne
+    boxMesh(3.45, 0.42, 5.5, M, 0, 1.43, 0.25, body); // Aufbau
+    const glacis = boxMesh(3.3, 0.12, 1.35, M, 0, 1.12, -2.95, body); // schräge Frontpanzerung
+    glacis.rotation.x = 0.55;
+    boxMesh(2.6, 0.5, 0.12, D, 0, 1.2, 3.02, body); // Heckplatte
+    for (let i = 0; i < 4; i++) boxMesh(2.2, 0.04, 0.12, D, 0, 1.66, 1.4 + i * 0.32, body); // Motorgitter
+    for (const sx of [-1, 1]) {
+      cyl(0.09, 0.3, D, sx * 0.9, 1.25, 3.12, body, 'z', 8); // Auspuff
+      const hl = cyl(0.09, 0.07, VEH_MAT.light, sx * 1.35, 1.45, -2.55, body, 'z', 10);
+      hl.castShadow = false;
+      boxMesh(0.55, 0.3, 1.1, VEH_MAT.olive, sx * 1.4, 1.8, 1.6, body); // Staukisten
+    }
+    boxMesh(0.6, 0.15, 0.5, D, -0.9, 1.7, -2.0, body); // Fahrerluke
+    turret.position.set(0, 1.64, 0.35);
     body.add(turret);
-    boxMesh(2.2, 0.8, 2.6, M, 0, 0.4, 0, turret);
-    boxMesh(0.12, 0.12, 0.9, VEH_MAT.dark, 0.75, 0.95, -0.6, turret);
-    barrel.position.set(0, 0.45, -1.2);
+    boxMesh(2.3, 0.68, 2.6, M, 0, 0.34, 0.15, turret);
+    boxMesh(2.0, 0.6, 0.9, M, 0, 0.32, -1.25, turret); // Turmfront
+    for (const sx of [-1, 1]) { const ch = boxMesh(0.5, 0.6, 1.0, M, sx * 1.05, 0.32, -1.1, turret); ch.rotation.y = sx * 0.5; }
+    boxMesh(1.9, 0.5, 0.75, VEH_MAT.olive, 0, 0.4, 1.75, turret); // Turmkorb
+    cyl(0.36, 0.28, M, 0.6, 0.82, 0.5, turret, 'y', 12); // Kommandantenkuppel
+    cyl(0.32, 0.06, D, 0.6, 0.98, 0.5, turret, 'y', 12);
+    cyl(0.04, 0.9, D, 0.6, 1.15, 0.05, turret, 'z', 6); // Fla-MG
+    boxMesh(0.12, 0.18, 0.3, D, 0.6, 1.1, 0.45, turret);
+    cyl(0.02, 2.4, D, -0.85, 1.85, 1.3, turret, 'y', 4); // Antenne
+    for (const sx of [-1, 1]) for (let i = 0; i < 3; i++) { // Nebelwerfer
+      const sm = cyl(0.07, 0.3, D, sx * (1.05 + i * 0.1), 0.6, -0.4 - i * 0.12, turret, 'z', 6);
+      sm.rotation.x = -0.6;
+    }
+    barrel.position.set(0, 0.35, -1.7);
     turret.add(barrel);
-    boxMesh(0.25, 0.25, 3.4, VEH_MAT.dark, 0, 0, -1.7, barrel);
+    boxMesh(0.9, 0.55, 0.45, D, 0, 0, 0, barrel); // Blende
+    cyl(0.13, 3.9, X, 0, 0, -2.1, barrel, 'z', 12, 0.1); // Rohr
+    cyl(0.19, 0.6, X, 0, 0, -2.4, barrel, 'z', 12); // Rauchabsauger
+    boxMesh(0.34, 0.26, 0.42, D, 0, 0, -4.15, barrel); // Mündungsbremse
   }
-  root.userData = { body, turret, barrel };
+  root.userData = { chassis, body, turret, barrel, wheels };
   return root;
 }
 function addVehicle(v) {
@@ -969,10 +1065,19 @@ function crater(p) {
   if (craters.length > 30) scene.remove(craters.shift());
 }
 function clearCraters() { for (const c of craters) scene.remove(c); craters.length = 0; }
-// Gelände-Neigung unter dem Fahrzeug
-function tiltFor(x, z, yaw, len) {
-  const fx = -Math.sin(yaw) * len / 2, fz = -Math.cos(yaw) * len / 2;
-  return Math.atan2(terrain(x + fx, z + fz) - terrain(x - fx, z - fz), len);
+// Fahrphysik: Haftung quer, Rollwiderstand, Luftwiderstand, Bremse, Lenkung, Federung (Steifigkeit k, Dämpfung c)
+const PHYS = {
+  jeep: { grip: 5, roll: 2.5, drag: 0.012, brake: 16, steer: 0.55, wb: 2.7, k: 70, c: 7, squat: 0.005, lean: 0.006, bump: 0.6, hold: 0.45 },
+  tank: { grip: 14, roll: 4, drag: 0.02, brake: 12, steer: 0, wb: 0, k: 110, c: 18, squat: 0.012, lean: 0.004, bump: 0.15, hold: 0.6 },
+};
+const GRAV = 20;
+// Gelände-Neigung unter dem Fahrzeug: Nicken (vorne höher = +) und Rollen (rechts höher = +)
+function slopeAt(x, z, yaw, T) {
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+  const hl = T.l * 0.45, hw = T.w * 0.45;
+  const f = terrain(x + fx * hl, z + fz * hl), b = terrain(x - fx * hl, z - fz * hl);
+  const r = terrain(x + rx * hw, z + rz * hw), l = terrain(x - rx * hw, z - rz * hw);
+  return { pitch: Math.atan2(f - b, 2 * hl), roll: Math.atan2(r - l, 2 * hw) };
 }
 function nearVehicle() {
   let best = null, bd = 5;
@@ -993,21 +1098,64 @@ function updateDriving(dt) {
   if (keys.ArrowRight) me.yaw -= look;
   if (keys.ArrowUp) me.pitch = clamp(me.pitch + look * 0.6, -0.5, 0.7);
   if (keys.ArrowDown) me.pitch = clamp(me.pitch - look * 0.6, -0.5, 0.7);
-  const thr = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), steer = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
-  if (thr) drive.speed += thr * T.accel * dt;
-  else drive.speed *= Math.exp(-1.5 * dt);
-  drive.speed = clamp(drive.speed, -T.speed * 0.4, T.speed);
-  const turnK = o.v.type === 'tank' ? 1 : Math.min(1, Math.abs(drive.speed) / 4);
-  const turn = steer * T.turn * dt * turnK * (drive.speed < -0.1 ? -1 : 1);
-  drive.yaw += turn;
-  if (o.v.type === 'jeep') me.yaw += turn; // im Jeep dreht die Kamera mit
+  dt = Math.min(dt, 0.05);
+  const P = PHYS[o.v.type], tank = o.v.type === 'tank';
+  const thr = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), steerIn = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
   const p = { x: o.mesh.position.x, y: o.mesh.position.y, z: o.mesh.position.z };
-  const d = drive.speed * dt, r = T.w / 2;
-  const okx = tryMove(p, 'x', -Math.sin(drive.yaw) * d, T.h, r);
-  const okz = tryMove(p, 'z', -Math.cos(drive.yaw) * d, T.h, r);
-  if (!okx || !okz) drive.speed *= 0.5;
-  const g = groundAt(p.x, p.z, p.y + 0.6);
-  p.y = g < p.y ? Math.max(g, p.y - 12 * dt) : g;
+  const onGround = p.y <= groundAt(p.x, p.z, p.y + 0.8) + 0.08;
+  const grip = onGround ? 1 : 0.03; // in der Luft kaum Kontrolle
+  const sl = slopeAt(p.x, p.z, drive.yaw, T), v0 = drive.vF, sgn = Math.sign(drive.vF);
+  // Antrieb (Kraft fällt zur Höchstgeschwindigkeit ab) bzw. Bremsen bei Gegenrichtung
+  if (thr && thr * drive.vF >= -0.3) {
+    const lim = thr > 0 ? T.speed : T.speed * 0.4;
+    drive.vF += thr * T.accel * grip * dt * Math.max(0, 1 - (drive.vF / lim) ** 2);
+  } else if (thr) drive.vF -= sgn * Math.min(Math.abs(drive.vF), P.brake * grip * dt);
+  else drive.vF -= sgn * Math.min(Math.abs(drive.vF), P.roll * grip * dt); // Rollwiderstand + Motorbremse
+  drive.vF -= P.drag * drive.vF * Math.abs(drive.vF) * dt;
+  // Hangabtrieb: bergauf langsamer, bergab schneller, quer rutschen; Handbremse im Stand
+  if (onGround) {
+    drive.vF -= GRAV * Math.sin(sl.pitch) * dt;
+    drive.vL -= GRAV * Math.sin(sl.roll) * dt * 0.6;
+    if (!thr && Math.abs(drive.vF) < 0.6 && Math.abs(Math.sin(sl.pitch)) < P.hold) drive.vF = 0;
+  }
+  // Lenkung: Jeep mit Lenkwinkel (Radstand), Panzer dreht auf der Stelle über die Ketten
+  let target;
+  if (tank) {
+    target = steerIn * T.turn * (drive.vF < -0.5 ? -1 : 1);
+    drive.vF *= 1 - Math.abs(steerIn) * 0.35 * dt;
+  } else {
+    drive.steer += (steerIn * P.steer / (1 + Math.abs(drive.vF) / 14) - drive.steer) * Math.min(1, 8 * dt);
+    target = drive.vF * Math.tan(drive.steer) / P.wb;
+  }
+  drive.yawRate += (target * grip - drive.yawRate) * Math.min(1, (onGround ? 10 : 1) * dt);
+  // Drehen: Geschwindigkeit bleibt in der Welt erhalten, Seitenhaftung baut den Querschlupf ab
+  const cy0 = Math.cos(drive.yaw), sy0 = Math.sin(drive.yaw);
+  const vx = -sy0 * drive.vF + cy0 * drive.vL, vz = -cy0 * drive.vF - sy0 * drive.vL;
+  drive.yaw += drive.yawRate * dt;
+  if (!tank) me.yaw += drive.yawRate * dt; // im Jeep dreht die Kamera mit
+  const cy = Math.cos(drive.yaw), sy = Math.sin(drive.yaw);
+  drive.vF = -sy * vx - cy * vz;
+  drive.vL = (cy * vx - sy * vz) * Math.exp(-P.grip * grip * dt);
+  // Bewegen mit Kollision: Aufprall federt zurück
+  const wx = -sy * drive.vF + cy * drive.vL, wz = -cy * drive.vF - sy * drive.vL, r = T.w / 2, prevY = p.y;
+  const okx = tryMove(p, 'x', wx * dt, T.h, r), okz = tryMove(p, 'z', wz * dt, T.h, r);
+  if (!okx || !okz) {
+    const imp = Math.hypot(wx, wz);
+    if (!okx && !okz) { drive.vF *= -0.2; drive.vL *= 0.3; } else { drive.vF *= 0.6; drive.vL *= 0.6; }
+    if (imp > 4) { drive.land += imp * 0.25; noiseHit(Math.min(0.8, imp / 25), 0.25, 400); }
+  }
+  // Senkrecht: Schwerkraft, über Kuppen abheben, harte Landung staucht die Federung
+  const g = groundAt(p.x, p.z, p.y + 0.8);
+  drive.vy -= GRAV * dt;
+  p.y += drive.vy * dt;
+  if (p.y <= g) {
+    const step = g - prevY > 0.4, rise = step ? 0 : clamp((g - prevY) / dt, -30, 6);
+    if (drive.vy < rise - 3) drive.land += rise - drive.vy;
+    p.y = g;
+    drive.vy = rise;
+  }
+  if (p.y < -5) p.y = g;
+  drive.acc = (drive.vF - v0) / dt;
   o.mesh.position.set(p.x, p.y, p.z);
   o.mesh.rotation.y = drive.yaw;
   Object.assign(me, { x: p.x, y: p.y, z: p.z });
@@ -1015,19 +1163,67 @@ function updateDriving(dt) {
 function updateVehicles(dt, now) {
   const k = 1 - Math.exp(-12 * dt);
   for (const o of vehs.values()) {
-    const m = o.mesh, ud = m.userData, T = VEHICLES[o.v.type];
-    if (o.v.id !== myVeh) {
+    const m = o.mesh, ud = m.userData, T = VEHICLES[o.v.type], P = PHYS[o.v.type], mine = o.v.id === myVeh;
+    const s = o.s || (o.s = { dp: 0, vp: 0, dr: 0, vr: 0, dh: 0, vh: 0, bp: 0, br: 0, vF: 0, yr: 0, acc: 0, odo: 0, lx: m.position.x, lz: m.position.z, ly: m.rotation.y });
+    const h = Math.max(Math.min(dt, 0.033), 1e-3);
+    let vF, yr, steer = 0, acc, land = 0;
+    if (mine) {
+      ({ vF, yawRate: yr, steer, acc } = drive);
+      land = drive.land;
+      drive.land = 0;
+    } else {
       m.position.x += (o.tx - m.position.x) * k;
       m.position.y += (o.ty - m.position.y) * k;
       m.position.z += (o.tz - m.position.z) * k;
       m.rotation.y += angleDiff(o.tyaw, m.rotation.y) * k;
+      // Geschwindigkeit aus der Bewegung schätzen (für Federung und Räder)
+      const dx = m.position.x - s.lx, dz = m.position.z - s.lz;
+      const vf = (-Math.sin(m.rotation.y) * dx - Math.cos(m.rotation.y) * dz) / h;
+      const sm = Math.min(1, 6 * h);
+      vF = s.vF + (vf - s.vF) * sm;
+      yr = s.yr + (angleDiff(m.rotation.y, s.ly) / h - s.yr) * sm;
+      acc = (vF - s.vF) / h;
+      if (P.wb && Math.abs(vF) > 0.5) steer = clamp(Math.atan(yr * P.wb / vF), -P.steer, P.steer);
+    }
+    s.acc += (clamp(acc, -40, 40) - s.acc) * Math.min(1, 8 * h);
+    Object.assign(s, { vF, yr, lx: m.position.x, lz: m.position.z, ly: m.rotation.y });
+    // Chassis folgt dem Gelände, der Aufbau schwingt gefedert darüber
+    const near = Math.hypot(m.position.x - me.x, m.position.z - me.z) < 150;
+    if (near) {
+      const sl = slopeAt(m.position.x, m.position.z, m.rotation.y, T), kk = Math.min(1, 10 * h);
+      s.bp += (sl.pitch - s.bp) * kk;
+      s.br += (sl.roll - s.br) * kk;
+      ud.chassis.rotation.set(s.bp, 0, s.br);
+    }
+    if (near && o.v.alive) {
+      s.odo += Math.abs(vF) * h;
+      const sp = Math.min(1, Math.abs(vF) / 8);
+      const bump = Math.sin(s.odo * 2.3) * Math.sin(s.odo * 0.77 + 1) * P.bump * sp, bump2 = Math.sin(s.odo * 1.7 + 2) * P.bump * sp;
+      s.vp += (P.k * (P.squat * s.acc - s.dp) - P.c * s.vp + bump2 * 6) * h; // Nicken: Anfahren hebt die Front, Bremsen senkt sie
+      s.vr += (P.k * (-P.lean * vF * yr - s.dr) - P.c * s.vr) * h; // Rollen: in der Kurve nach außen
+      s.vh += (P.k * -s.dh - P.c * s.vh + bump * 25) * h - land * 0.3; // Heben: Unebenheiten, Landungen
+      s.dp = clamp(s.dp + s.vp * h, -0.22, 0.22);
+      s.dr = clamp(s.dr + s.vr * h, -0.2, 0.2);
+      s.dh = clamp(s.dh + s.vh * h, -0.35, 0.3);
+      ud.body.position.y = s.dh;
+      ud.body.rotation.set(s.dp, 0, s.dr);
+      // Räder: Bodenkontakt je Rad (Einfedern), Drehen, Lenken
+      const cy = Math.cos(m.rotation.y), sy = Math.sin(m.rotation.y), sp2 = Math.sin(s.bp), sr = Math.sin(s.br);
+      for (const w of ud.wheels) {
+        const wx = m.position.x + w.x * cy + w.z * sy, wz = m.position.z - w.x * sy + w.z * cy;
+        const plane = m.position.y - w.z * sp2 + w.x * sr;
+        const off = clamp(groundAt(wx, wz, m.position.y + 0.8) - plane, -0.3, 0.3);
+        w.off += (off - w.off) * Math.min(1, 15 * h);
+        w.pivot.position.y = w.r + (w.y0 || 0) + w.off;
+        w.spin.rotation.x -= vF * h / w.r;
+        if (w.steer) w.pivot.rotation.y = steer;
+      }
     }
     if (o.v.type === 'tank') {
       const mine = o.v.id === myVeh;
       ud.turret.rotation.y = angleDiff(mine ? me.yaw : o.ttyaw, m.rotation.y);
       ud.barrel.rotation.x = clamp(mine ? me.pitch : o.ttp, -0.15, 0.5);
     }
-    ud.body.rotation.x = tiltFor(m.position.x, m.position.z, m.rotation.y, T.l);
   }
   for (let i = rockets.length - 1; i >= 0; i--) {
     const r = rockets[i], t = (now - r.t0) / r.dur;
@@ -1138,7 +1334,7 @@ function onMessage(ev) {
       if (o) o.v.driver = m.id;
       if (m.id === myId && o) {
         myVeh = m.v;
-        Object.assign(drive, { speed: 0, yaw: o.mesh.rotation.y, mg: WEAPONS[MG].mag, mgReady: 0 });
+        Object.assign(drive, { vF: 0, vL: 0, vy: 0, yawRate: 0, steer: 0, acc: 0, land: 0, yaw: o.mesh.rotation.y, mg: WEAPONS[MG].mag, mgReady: 0 });
         me.yaw = o.mesh.rotation.y;
         me.pitch = 0;
         mouseDown = rightDown = false;

@@ -90,10 +90,10 @@ function loadMap(i) {
   mapIndex = i;
   setMap(i);
   const M = MAPS[i];
-  const s = M.size / 2 - 4;
+  const s = M.size / 2 - 4, st = M.size > 200 ? 6 : 4;
   WAYPOINTS = [];
-  for (let x = -s; x <= s; x += 4) {
-    for (let z = -s; z <= s; z += 4) {
+  for (let x = -s; x <= s; x += st) {
+    for (let z = -s; z <= s; z += st) {
       const g = terrain(x, z);
       const steep = Math.max(Math.abs(terrain(x + 1, z) - g), Math.abs(terrain(x, z + 1) - g)) > 0.8;
       if (!steep && !blocked(x, z, g, 0.8)) WAYPOINTS.push({ x, z });

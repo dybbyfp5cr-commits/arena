@@ -28,7 +28,7 @@ export const DIFFICULTY = [
   { name: 'Schwer', react: [200, 400], err: 0.6, sight: 60, rate: 1.15, turn: 5.5, settle: 3 },
 ];
 export const VEHICLES = {
-  jeep: { name: 'Jeep', hp: 350, speed: 17, accel: 9, turn: 1.6, w: 2.2, l: 4.2, h: 1.7, eye: 1.7, mul: 0.5, respawn: 25000 },
+  jeep: { name: 'Jeep', hp: 350, speed: 22, accel: 12, turn: 1.6, w: 2.2, l: 4.2, h: 1.7, eye: 1.7, mul: 0.5, respawn: 25000 },
   tank: { name: 'Panzer', hp: 1500, speed: 8, accel: 4, turn: 0.9, w: 3.4, l: 6.4, h: 2.4, eye: 3, mul: 0.08, respawn: 40000 },
 };
 // Panzer-Rakete: wer im Radius steht, ist sofort tot; Fahrzeuge bekommen vdamage
@@ -307,39 +307,42 @@ function basement() {
 
 // Berglandschaft: Höhenfeld mit drei flachen Wegen, punktsymmetrisch (fair)
 const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
-const PATHS = [(z) => 6 * Math.sin(z / 15), (z) => 42 + 8 * Math.sin(z / 20), (z) => -42 - 8 * Math.sin(z / 20)];
+// 280 x 280 m: Gelände um Faktor K gestreckt, Gipfel höher, breitere Wege
+const MK = 1.75;
+const PATHS = [(z) => 10 * Math.sin(z / 26), (z) => 74 + 14 * Math.sin(z / 35), (z) => -74 + 14 * Math.sin(z / 35)];
 function mountainHeight(x, z) {
-  const f = (x, z) => 9 + 7 * Math.sin(x * 0.07 + 0.5) * Math.cos(z * 0.06) + 5 * Math.sin(x * 0.13 + 1) * Math.sin(z * 0.11 + 2);
-  const m = Math.max(0, (f(x, z) + f(-x, -z)) / 2);
-  const path = 1.5 + 1.5 * Math.sin(z / 18) * Math.sin(x / 25);
+  const u = x / MK, w = z / MK;
+  const f = (x, z) => 9 + 7 * Math.sin(x * 0.07 + 0.5) * Math.cos(z * 0.06) + 5 * Math.sin(x * 0.13 + 1) * Math.sin(z * 0.11 + 2) + 2 * Math.sin(x * 0.31) * Math.cos(z * 0.27 + 1);
+  const m = Math.max(0, (f(u, w) + f(-u, -w)) / 2) * 1.4;
+  const path = 1.5 + 1.5 * Math.sin(w / 18) * Math.sin(u / 25);
   const d = Math.min(...PATHS.map((p) => Math.abs(x - p(z))));
-  const k = smooth(3.5, 11, d) * (1 - smooth(50, 58, Math.abs(z))); // Wege und Spawnzonen flach
+  const k = smooth(5, 17, d) * (1 - smooth(92, 104, Math.abs(z))); // Wege und Spawnzonen flach
   const edge = Math.max(Math.abs(x), Math.abs(z));
-  return path + (m - path) * k + Math.max(0, edge - 72) * 2;
+  return path + (m - path) * k + Math.max(0, edge - 128) * 2;
 }
 function mountains() {
   const H = mountainHeight, r = rng(11);
   const onT = (b) => ({ ...b, y: (b.y || 0) + H(b.x, b.z) - 0.15 });
   const half = [];
   // Felsen am Wegrand
-  for (let i = 0; i < 26; i++) {
-    const z = -8 - r() * 44, p = PATHS[Math.floor(r() * 3)], side = r() < 0.5 ? -1 : 1;
-    const x = p(z) + side * (4.5 + r() * 3), s = 1 + r() * 1.8;
+  for (let i = 0; i < 54; i++) {
+    const z = -10 - r() * 80, p = PATHS[Math.floor(r() * 3)], side = r() < 0.5 ? -1 : 1;
+    const x = p(z) + side * (6.5 + r() * 5), s = 1 + r() * 2.2;
     half.push(onT(box(x, z, s, s * (0.8 + r() * 0.5), s * (0.6 + r() * 0.8), r() < 0.5 ? 0x7d7a74 : 0x8f8a80)));
   }
   // Deckung auf den Wegen und Hütten am Spawn
-  for (const [x, z] of [[PATHS[0](-30), -30], [PATHS[1](-25), -25], [PATHS[2](-40), -40]]) half.push(onT(box(x + 1.5, z, 3, 0.8, 1.2, 0x8b7d5c)));
-  half.push(...house(-40, -66, 7, 5, ['s'], { c: 0x9b7f5a, roof: 0x5a4632 }).map(onT), ...house(40, -66, 7, 5, ['s'], { c: 0x9b7f5a, roof: 0x5a4632 }).map(onT));
-  half.push(...tunnel(PATHS[0](-46), -46, false, 8, 0x6f6c66).map(onT));
-  const lootPts = [[PATHS[0](-20), -20, 'health'], [PATHS[1](-38), -38, 'ammo'], [PATHS[2](-15), -15, 'armor'], [0, -52, 'flash'], [PATHS[1](-8), -8, 'health']];
-  const veh = [{ type: 'jeep', team: 'red', x: -20, z: -63, yaw: Math.PI }, { type: 'tank', team: 'red', x: 20, z: -63, yaw: Math.PI }];
+  for (const z of [-22, -48, -70]) for (const p of PATHS) half.push(onT(box(p(z) + (z % 4 ? 2 : -2), z, 3, 0.8, 1.2, 0x8b7d5c)));
+  half.push(...house(-70, -118, 7, 5, ['s'], { c: 0x9b7f5a, roof: 0x5a4632 }).map(onT), ...house(70, -118, 7, 5, ['s'], { c: 0x9b7f5a, roof: 0x5a4632 }).map(onT));
+  half.push(...tunnel(PATHS[0](-82), -82, false, 10, 0x6f6c66).map(onT));
+  const lootPts = [[PATHS[0](-35), -35, 'health'], [PATHS[1](-66), -66, 'ammo'], [PATHS[2](-26), -26, 'armor'], [PATHS[0](-95), -95, 'flash'], [PATHS[1](-14), -14, 'health'], [PATHS[2](-55), -55, 'ammo']];
+  const veh = [{ type: 'jeep', team: 'red', x: -30, z: -112, yaw: Math.PI }, { type: 'tank', team: 'red', x: 30, z: -112, yaw: Math.PI }];
   return {
-    name: 'Berge', size: 160, height: H,
-    theme: { sky: 0xa9c8e8, fog: [90, 280], ground: 0x6f8a52, grid: 0, sun: 1.6, hemi: 1.2 },
-    view: [0, 30, 75, 0, -0.3],
-    boxes: [...border(160, 60, 0x777777, true), ...mirror(half)],
+    name: 'Berge', size: 280, height: H,
+    theme: { sky: 0xa9c8e8, fog: [140, 460], ground: 0x6f8a52, grid: 0, sun: 1.6, hemi: 1.2, bands: [4.5, 14, 24] },
+    view: [0, 50, 130, 0, -0.32],
+    boxes: [...border(280, 80, 0x777777, true), ...mirror(half)],
     deco: [],
-    spawns: spawnsAt(58),
+    spawns: spawnsAt(104),
     loot: mirrorLoot(lootPts).map(([x, z, t]) => [x, z, t, H(x, z)]),
     vehicles: [...veh, ...veh.map((v) => ({ ...v, team: 'blue', x: -v.x, z: -v.z, yaw: 0 }))],
   };
