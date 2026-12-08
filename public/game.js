@@ -1603,12 +1603,12 @@ addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (e.code === 'KeyE' && alive) {
     if (myVeh !== null) send({ t: 'exit' });
-    else { const v = nearVehicle(); if (v) send({ t: 'enter', v: v.v.id }); }
+    else { const v = nearVehicle(); if (v) send({ t: 'enter', v: v.v.id }); else { me.light = !me.light; click(); } }
     return;
   }
   if (myVeh !== null) { // im Fahrzeug: Leertaste = Rakete, Linksklick/J = MG
     if (e.code === 'Space') rocketQueued = true;
-    if (e.code === 'KeyJ') fireQueued = true;
+    if (e.code === 'KeyJ' || e.code === 'KeyF') fireQueued = true;
     if (e.code === 'KeyQ') echo();
     if (e.code === 'KeyB') send({ t: 'bots', on: !teamBots[me.team] });
     return;
@@ -1617,8 +1617,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyH' && alive && me.medkits > 0 && me.hp < PLAYER.hp) send({ t: 'heal' });
   if (e.code === 'KeyG') throwFlash();
   if (e.code === 'KeyQ') echo();
-  if (e.code === 'KeyJ') fireQueued = true;
-  if (e.code === 'KeyF') { me.light = !me.light; click(); }
+  if (e.code === 'KeyJ' || e.code === 'KeyF') fireQueued = true;
   if (e.code === 'KeyB') send({ t: 'bots', on: !teamBots[me.team] });
   if (e.code.startsWith('Digit')) selectWeapon(me.slots[Number(e.code.slice(5)) - 1]);
 });
@@ -1691,7 +1690,7 @@ function updateMe(dt) {
   const mx = -Math.sin(me.yaw) * f + Math.cos(me.yaw) * s;
   const mz = -Math.cos(me.yaw) * f - Math.sin(me.yaw) * s;
   const len = Math.hypot(mx, mz);
-  const firing = mouseDown || keys.KeyJ;
+  const firing = mouseDown || keys.KeyJ || keys.KeyF;
   const sprint = keys.ShiftLeft && f > 0 && !me.crouch && adsT < 0.3 && !firing && me.reloading < 0 && !me.kit?.shield;
   if (len > 0) {
     const speed = me.crouch ? PLAYER.crouchSpeed : me.kit?.shield ? SHIELD.speed : sprint ? PLAYER.sprint : adsT > 0.5 ? PLAYER.speed * 0.6 : PLAYER.speed;
@@ -1902,7 +1901,7 @@ renderer.setAnimationLoop(() => {
     const o = vehs.get(myVeh);
     if (o && o.v.type === 'tank') {
       const W = WEAPONS[MG];
-      if ((mouseDown || keys.KeyJ || fireQueued) && now >= drive.mgReady && now - me.lastShot >= W.interval) vehFire('mg', now);
+      if ((mouseDown || keys.KeyJ || keys.KeyF || fireQueued) && now >= drive.mgReady && now - me.lastShot >= W.interval) vehFire('mg', now);
       if (rocketQueued && now - drive.lastRocket >= ROCKET.cooldown) vehFire('rocket', now);
     }
     fireQueued = rocketQueued = false;
@@ -1916,7 +1915,7 @@ renderer.setAnimationLoop(() => {
     if (statusTimer <= 0) { statusTimer = 0.2; updateStatus(now); }
   } else if (joined && alive) {
     const W = WEAPONS[me.w];
-    const wants = W.auto ? (mouseDown || keys.KeyJ || fireQueued) : fireQueued;
+    const wants = W.auto ? (mouseDown || keys.KeyJ || keys.KeyF || fireQueued) : fireQueued;
     if (wants && !mv.sprint && me.reloading < 0 && me.ammo[me.w] > 0 && now >= me.switchUntil && now - me.lastShot >= W.interval) shoot(mv.moving);
     else if (wants && me.ammo[me.w] <= 0 && me.reloading < 0) reload();
     fireQueued = false;
