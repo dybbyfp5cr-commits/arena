@@ -6,7 +6,10 @@
   <title>Arena</title>
   <link rel="stylesheet" href="style.css">
   <script type="importmap">
-    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+    { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
   </script>
 </head>
 <body>
@@ -24,20 +27,36 @@
       <button id="joinRed" class="team red">TEAM ROT<span id="cRed">0 Spieler</span></button>
       <button id="joinBlue" class="team blue">TEAM BLAU<span id="cBlue">0 Spieler</span></button>
     </div>
-    <p class="help">WASD laufen · Shift sprinten · Leertaste springen · Maus zielen · Linksklick schießen · R nachladen · Tab Punkte · ESC Maus frei</p>
+    <p class="help">
+      WASD laufen · Shift sprinten · Leertaste springen · Maus oder Pfeiltasten umsehen<br>
+      Linksklick schießen · Rechtsklick zoomen (Scharfschütze) · 1/2/3 oder Mausrad Waffe wechseln<br>
+      G Blendgranate · R nachladen · Tab Punkte · ESC Maus frei
+    </p>
   </div>
 
   <div id="hud" class="hidden">
     <div id="crosshair"></div>
+    <div id="scope"></div>
     <div id="score"><span class="r" id="sRed">0</span><small id="goal"></small><span class="b" id="sBlue">0</span></div>
     <div id="feed"></div>
     <div id="hpwrap"><div id="hp"></div><span id="hpText">100</span></div>
-    <div id="ammo"></div>
+    <div id="weapons"></div>
+    <div id="hint">Klicken = Maussteuerung · Pfeiltasten = umsehen</div>
     <div id="dmg"></div>
+    <div id="flash"></div>
   </div>
 
-  <div id="clickToPlay" class="screen dim hidden"><h2>Klicken zum Spielen</h2></div>
-  <div id="death" class="screen dim hidden"><h2 id="deathText"></h2><p>Respawn in 3 Sekunden …</p></div>
+  <div id="death" class="hidden">
+    <div class="deathbox">
+      <h1>ELIMINIERT</h1>
+      <p id="deathBy"></p>
+      <p id="deathStats"></p>
+      <div id="deathCount">3</div>
+      <p class="small">Waffe fürs nächste Leben (1 / 2 / 3):</p>
+      <div id="deathWeapons"></div>
+    </div>
+  </div>
+
   <div id="win" class="screen dim hidden"><h1 id="winText"></h1><p>Neue Runde startet gleich …</p></div>
   <div id="board" class="hidden">
     <table>
