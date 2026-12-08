@@ -21,7 +21,16 @@ const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 // ---------- Laden ----------
 step(10, 'Lade 3D-Engine …');
 const THREE = await import('three');
-const { mergeGeometries } = await import('three/addons/utils/BufferGeometryUtils.js');
+const [{ mergeGeometries }, { EffectComposer }, { RenderPass }, { UnrealBloomPass }, { GTAOPass }, { OutputPass }, { Sky }, { RoomEnvironment }] = await Promise.all([
+  import('three/addons/utils/BufferGeometryUtils.js'),
+  import('three/addons/postprocessing/EffectComposer.js'),
+  import('three/addons/postprocessing/RenderPass.js'),
+  import('three/addons/postprocessing/UnrealBloomPass.js'),
+  import('three/addons/postprocessing/GTAOPass.js'),
+  import('three/addons/postprocessing/OutputPass.js'),
+  import('three/addons/objects/Sky.js'),
+  import('three/addons/environments/RoomEnvironment.js'),
+]);
 step(40, 'Baue Arena …');
 
 const TEAM_COLOR = { red: 0xd94040, blue: 0x3f6fe0 };
@@ -86,6 +95,35 @@ sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.far = 140;
 sun.shadow.bias = -0.0005;
 scene.add(sun);
+// ---------- Grafik: Nachbearbeitung, Himmel, Umgebungslicht ----------
+const GFX = ['Niedrig', 'Mittel', 'Hoch'];
+let gfx = clamp(Number(localStorage.getItem('arenaGfx') ?? 2), 0, 2);
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 }));
+composer.setPixelRatio(pixelRatio);
+composer.addPass(new RenderPass(scene, camera));
+const gtao = new GTAOPass(scene, camera, innerWidth, innerHeight); // Umgebungsschatten in Ecken und Fugen
+composer.addPass(gtao);
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.45, 0.5, 1.0); // Leuchten
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+const sky = new Sky();
+sky.scale.setScalar(350);
+Object.assign(sky.material.uniforms.turbidity, { value: 6 });
+sky.material.uniforms.rayleigh.value = 1.4;
+sky.material.uniforms.mieCoefficient.value = 0.004;
+sky.material.uniforms.mieDirectionalG.value = 0.8;
+sky.material.uniforms.sunPosition.value.copy(sun.position).normalize();
+scene.add(sky);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+function applyGfx() {
+  gtao.enabled = gfx >= 2;
+  bloom.enabled = gfx >= 1;
+  sun.castShadow = (MAPS[mapIndex]?.theme.sun ?? 1) > 0 && gfx > 0;
+  renderer.shadowMap.needsUpdate = true;
+}
+
 // Feste Anzahl Lichter: Ein-/Ausschalten nur über die Helligkeit, damit nichts neu kompiliert wird (kein Ruckeln)
 const bangLight = new THREE.PointLight(0xffffff, 0, 30);
 scene.add(bangLight);
@@ -126,8 +164,85 @@ scene.add(grid);
 
 const world = new THREE.Group();
 scene.add(world);
-const BOX_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+// Detail-Textur (hell, damit die Farben erhalten bleiben): Körnung und Flecken, auch als Relief
+function noiseTex(size = 256) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const img = g.createImageData(size, size);
+  for (let i = 0; i < size * size; i++) {
+    const v = 215 + (Math.random() - 0.5) * 50;
+    img.data.set([v, v, v, 255], i * 4);
+  }
+  g.putImageData(img, 0, 0);
+  for (let k = 0; k < 70; k++) {
+    const d = Math.random() < 0.5 ? 0 : 255;
+    g.fillStyle = `rgba(${d},${d},${d},0.05)`;
+    g.beginPath();
+    g.arc(Math.random() * size, Math.random() * size, 6 + Math.random() * 30, 0, Math.PI * 2);
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+const DETAIL = noiseTex();
+const GROUND_TEX = DETAIL.clone();
+GROUND_TEX.needsUpdate = true;
+GROUND_MAT.map = GROUND_TEX;
+TERRAIN_MAT.map = GROUND_TEX;
+GROUND_MAT.bumpMap = TERRAIN_MAT.bumpMap = GROUND_TEX;
+const BOX_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, map: DETAIL, bumpMap: DETAIL, bumpScale: 0.8 });
 const GLOW_MAT = new THREE.MeshBasicMaterial({ vertexColors: true });
+GLOW_MAT.color.setScalar(3); // Lampen leuchten (Bloom)
+// Textur-Koordinaten aus der Weltposition: Textur hat überall dieselbe Größe, egal wie groß der Quader ist
+function worldUV(g, s = 0.5) {
+  const p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i) * s, y = p.getY(i) * s, z = p.getZ(i) * s;
+    if (Math.abs(n.getX(i)) > 0.5) uv.setXY(i, z, y);
+    else if (Math.abs(n.getY(i)) > 0.5) uv.setXY(i, x, z);
+    else uv.setXY(i, x, y);
+  }
+  return g;
+}
+
+// Rauch und Staub (weiche Sprites, die aufsteigen und verblassen)
+const SMOKE_TEX = (() => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+})();
+const puffs = [];
+function puff(p, n, size, color, life, rise) {
+  for (let k = 0; k < n && puffs.length < 140; k++) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: SMOKE_TEX, color, transparent: true, depthWrite: false, opacity: 0.7 }));
+    s.position.set(p[0] + (Math.random() - 0.5) * size, p[1] + Math.random() * size * 0.4, p[2] + (Math.random() - 0.5) * size);
+    scene.add(s);
+    puffs.push({ s, t: 0, life: life * (0.7 + Math.random() * 0.6), size, vy: rise * (0.5 + Math.random()), vx: (Math.random() - 0.5) * size, vz: (Math.random() - 0.5) * size });
+  }
+}
+function updatePuffs(dt) {
+  for (let i = puffs.length - 1; i >= 0; i--) {
+    const q = puffs[i];
+    q.t += dt;
+    const k = q.t / q.life;
+    if (k >= 1) { scene.remove(q.s); q.s.material.dispose(); puffs.splice(i, 1); continue; }
+    q.s.position.x += q.vx * dt;
+    q.s.position.y += q.vy * dt;
+    q.s.position.z += q.vz * dt;
+    q.s.scale.setScalar(q.size * (0.6 + k * 1.6));
+    q.s.material.opacity = 0.7 * (1 - k);
+  }
+}
 const ZONE_MAT = {
   red: new THREE.MeshBasicMaterial({ color: TEAM_COLOR.red, transparent: true, opacity: 0.25, depthWrite: false }),
   blue: new THREE.MeshBasicMaterial({ color: TEAM_COLOR.blue, transparent: true, opacity: 0.25, depthWrite: false }),
@@ -163,7 +278,10 @@ function buildWorld(i) {
   scene.fog.far = T.fog[1];
   hemi.intensity = T.hemi;
   sun.intensity = T.sun;
-  sun.castShadow = T.sun > 0;
+  sky.visible = !T.dark;
+  scene.environmentIntensity = T.dark ? 0.05 : 0.35;
+  GROUND_TEX.repeat.set(M.size / 3, M.size / 3);
+  applyGfx();
   const h = M.size / 2 + 6;
   Object.assign(sun.shadow.camera, { left: -h, right: h, top: h, bottom: -h });
   sun.shadow.camera.updateProjectionMatrix();
@@ -179,17 +297,18 @@ function buildWorld(i) {
   }
   GROUND_MAT.color.setHex(T.ground);
   buildVehicles([]);
+  clearCraters();
   grid.visible = !!T.grid;
   grid.scale.setScalar(M.size / 100);
   grid.material.opacity = T.grid || 0;
 
   addMerged(M.boxes.filter((b) => !b.inv).map((b) =>
-    colored(new THREE.BoxGeometry(b.w, b.h, b.d).toNonIndexed().translate(b.x, (b.y || 0) + b.h / 2, b.z), b.c)), BOX_MAT, true);
+    worldUV(colored(new THREE.BoxGeometry(b.w, b.h, b.d).toNonIndexed().translate(b.x, (b.y || 0) + b.h / 2, b.z), b.c))), BOX_MAT, true);
   const solid = [], glow = [];
   for (const d of M.deco) {
     const g = d.t === 's' ? new THREE.IcosahedronGeometry(d.r, 1) : new THREE.BoxGeometry(d.w, d.h, d.d).toNonIndexed();
     g.translate(d.x, d.y, d.z);
-    (d.glow ? glow : solid).push(colored(g, d.c));
+    (d.glow ? glow : solid).push(worldUV(colored(g, d.c)));
   }
   addMerged(solid, BOX_MAT, true);
   addMerged(glow, GLOW_MAT, false);
@@ -275,7 +394,7 @@ fpModels.push(...[
 ]);
 // alte Reihenfolge war Sturmgewehr, Schrotflinte, Scharfschütze → umsortieren
 [fpModels[2], fpModels[3]] = [fpModels[3], fpModels[2]];
-const muzzleFlash = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffdd66 }));
+const muzzleFlash = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 4, 1.5) }));
 muzzleFlash.visible = false;
 viewModel.add(muzzleFlash);
 
@@ -454,7 +573,7 @@ const click = () => noiseHit(0.15, 3.5, 3000);
 function tracer(a, b) {
   const line = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([a, b]),
-    new THREE.LineBasicMaterial({ color: 0xffee88, transparent: true }),
+    new THREE.LineBasicMaterial({ color: new THREE.Color(3, 2.6, 1.2), transparent: true }),
   );
   scene.add(line);
   tracers.push({ line, life: 0.08 });
@@ -690,6 +809,7 @@ function renderMenu() {
   renderRoundInfo();
   fill('mapVote', MAPS.map((M, i) => [M.name, `${L.votes[i] || 0}`, i === myVote, () => { myVote = i; send({ t: 'vote', map: i }); }]));
   fill('diffBtns', DIFFICULTY.map((D, i) => [D.name, '', i === L.diff, () => send({ t: 'diff', d: i })]));
+  fill('gfxBtns', GFX.map((n, i) => [n, '', i === gfx, () => { gfx = i; localStorage.setItem('arenaGfx', i); applyGfx(); }]));
   fill('lenBtns', ROUND_MIN.map((n, i) => [`${n} Min`, '', i === L.len, () => send({ t: 'len', l: i })]));
   fill('shieldBtns', [['Kein Schild', '', !(prof.shield && prof.useShield), () => { prof.useShield = false; saveProf(); }],
     [SHIELD.name, prof.shield ? 'nur Pistole' : 'im Shop', prof.shield && prof.useShield, () => { prof.useShield = true; saveProf(); }, !prof.shield]]);
@@ -752,7 +872,7 @@ const VEH_MAT = {
 const WHEEL_GEO = new THREE.CylinderGeometry(0.45, 0.45, 0.35, 12).rotateZ(Math.PI / 2);
 const BOOM_GEO = new THREE.SphereGeometry(1, 12, 10);
 const ROCKET_GEO = new THREE.CylinderGeometry(0.1, 0.1, 0.8, 6).rotateX(Math.PI / 2);
-const ROCKET_MAT = new THREE.MeshBasicMaterial({ color: 0xffc060 });
+const ROCKET_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 3.5, 1) });
 const rockets = [], booms = [];
 function boxMesh(w, h, d, mat, x, y, z, parent) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -816,13 +936,38 @@ function wreck(o) { o.mesh.traverse((c) => { if (c.isMesh) c.material = VEH_MAT.
 function explosion(p) {
   bangLight.position.set(p[0], p[1] + 1, p[2]);
   bangLight.intensity = 120;
-  const m = new THREE.Mesh(BOOM_GEO, new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true }));
+  const m = new THREE.Mesh(BOOM_GEO, new THREE.MeshBasicMaterial({ color: new THREE.Color(8, 3.5, 1), transparent: true }));
   m.position.set(...p);
   scene.add(m);
   booms.push({ m, t: 0 });
+  puff(p, 10, 2.2, 0x4a4540, 3, 1.6); // Rauchwolke
+  puff([p[0], p[1] - 0.3, p[2]], 6, 1.6, 0x8a7a62, 1.4, 0.6); // Erdstaub
   const dist = Math.hypot(p[0] - me.x, p[2] - me.z);
   noiseHit(1.4 * Math.max(0.08, 1 - dist / 120), 0.35, 1200);
 }
+// Krater am Einschlag: dunkle Mulde mit aufgeworfenem Erdrand (max. 30, älteste verschwinden)
+const CRATER_GEO = new THREE.CircleGeometry(1.5, 20).rotateX(-Math.PI / 2);
+const RIM_GEO = new THREE.TorusGeometry(1.6, 0.28, 6, 20).rotateX(Math.PI / 2);
+const CRATER_MAT = new THREE.MeshStandardMaterial({ color: 0x241f1a, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2 });
+const RIM_MAT = new THREE.MeshStandardMaterial({ color: 0x5a4a38, roughness: 1, flatShading: true });
+const craters = [];
+function crater(p) {
+  const g = groundAt(p[0], p[2], p[1] + 0.3);
+  if (p[1] - g > 1.2) return; // Einschlag in der Luft oder an einer Wand: kein Krater
+  const c = new THREE.Group();
+  const floor = new THREE.Mesh(CRATER_GEO, CRATER_MAT);
+  floor.position.y = 0.03;
+  const rim = new THREE.Mesh(RIM_GEO, RIM_MAT);
+  rim.scale.y = 0.6;
+  rim.receiveShadow = true;
+  c.add(floor, rim);
+  c.position.set(p[0], g, p[2]);
+  c.rotation.y = Math.random() * Math.PI;
+  scene.add(c);
+  craters.push(c);
+  if (craters.length > 30) scene.remove(craters.shift());
+}
+function clearCraters() { for (const c of craters) scene.remove(c); craters.length = 0; }
 // Gelände-Neigung unter dem Fahrzeug
 function tiltFor(x, z, yaw, len) {
   const fx = -Math.sin(yaw) * len / 2, fz = -Math.cos(yaw) * len / 2;
@@ -1044,11 +1189,15 @@ function onMessage(ev) {
     }
     case 'boom':
       explosion(m.p);
+      crater(m.p);
       break;
     case 'shot': {
       const a = new THREE.Vector3(...m.o);
       a.y -= 0.3;
-      for (const e of m.e) tracer(a, new THREE.Vector3(...e));
+      for (const e of m.e) {
+        tracer(a, new THREE.Vector3(...e));
+        if (Math.hypot(e[0] - me.x, e[2] - me.z) < 50) puff(e, 1, 0.35, 0xb8b0a0, 0.6, 0.3); // Einschlag-Staub
+      }
       const dist = Math.hypot(m.o[0] - me.x, m.o[2] - me.z);
       bang(0.25 * Math.max(0.04, 1 - dist / 70), m.w);
       break;
@@ -1221,7 +1370,9 @@ function shoot(moving) {
         t = Math.min(t, rayPlayer(o, d, { x: q.x, y: q.y, z: q.z, crouch: ot.crouch }).t);
       }
     }
-    tracer(start, new THREE.Vector3(...o).addScaledVector(dir, t));
+    const end = new THREE.Vector3(...o).addScaledVector(dir, t);
+    tracer(start, end);
+    if (t < W.range - 0.5) puff([end.x, end.y, end.z], 1, 0.35, 0xb8b0a0, 0.6, 0.3);
   }
 
   muzzleFlash.position.copy(fpModels[me.w].userData.tip.position);
@@ -1314,6 +1465,7 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
 });
 $('name').value = localStorage.getItem('arenaName') || '';
 $('joinRed').onclick = () => join('red');
@@ -1533,6 +1685,7 @@ function adaptResolution(rawDt) {
   else if (fps > 58 && pixelRatio < MAX_RATIO) pixelRatio = Math.min(MAX_RATIO, pixelRatio + 0.1);
   else return;
   renderer.setPixelRatio(pixelRatio);
+  composer.setPixelRatio(pixelRatio);
 }
 
 // ---------- Hauptschleife ----------
@@ -1581,7 +1734,9 @@ renderer.setAnimationLoop(() => {
   updateOthers(dt, now);
   updateVehicles(dt, now);
   updateEffects(dt, now);
+  updatePuffs(dt);
   if (joined && now < echoUntil) renderEcho();
+  else if (gfx > 0) composer.render(dt);
   else renderer.render(scene, camera);
 });
 setInterval(() => { if (!joined) renderRoundInfo(); }, 1000);

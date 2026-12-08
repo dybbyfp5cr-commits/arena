@@ -31,7 +31,8 @@ export const VEHICLES = {
   jeep: { name: 'Jeep', hp: 350, speed: 17, accel: 9, turn: 1.6, w: 2.2, l: 4.2, h: 1.7, eye: 1.7, mul: 0.5, respawn: 25000 },
   tank: { name: 'Panzer', hp: 1500, speed: 8, accel: 4, turn: 0.9, w: 3.4, l: 6.4, h: 2.4, eye: 3, mul: 0.08, respawn: 40000 },
 };
-export const ROCKET = { cooldown: 3000, speed: 70, radius: 6, damage: 140, vdamage: 450, range: 160 };
+// Panzer-Rakete: wer im Radius steht, ist sofort tot; Fahrzeuge bekommen vdamage
+export const ROCKET = { cooldown: 3000, speed: 70, radius: 4, vdamage: 450, range: 160 };
 export const MG = 5; // Waffen-Index des Panzer-MGs
 export const LOOT_RESPAWN = 20000;
 export const LOOT_TYPES = {
